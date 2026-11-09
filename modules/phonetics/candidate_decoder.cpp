@@ -108,6 +108,17 @@ namespace
         return !sequence.is_match_english_vocab_ && !sequence.is_fuzzy_match_ && !sequence.is_edit_corrected_;
     }
 
+    bool is_normal_dictionary_arc(const coral::phonetics::CandidateArc& arc) {
+        const auto& data = arc.data;
+        if (!data.is_usable() || !data.dictionary_match || data.phrase_id == kExtendedMatchId ||
+            data.is_corrected || data.english_context_only) return false;
+        const auto& sequence = data.pinyin_sequence();
+        if (sequence.is_edit_corrected_ || sequence.is_match_english_vocab_) return false;
+        // 旧词库也可能包含 u 等拉丁字母，命中词库本身不足以证明输入可按中文解释。
+        std::vector<std::string_view> cells;
+        return han_cells(data.phrase, cells);
+    }
+
 	uint64_t makeStateKey(const int position, const uint32_t gState)
 	{
 		return (static_cast<uint64_t>(static_cast<uint32_t>(position)) << 32) | gState;
@@ -347,12 +358,7 @@ bool coral::phonetics::CandidateDecoder::init(const coral::phonetics::CandidateL
         if (!normal[from]) continue;
         for (int at = csr_offset_[from]; at < csr_offset_[from + 1]; ++at) {
             const auto& arc = arcs[edge_indices_[at]];
-            const auto& data = arc.data;
-            if (!data.is_usable()) continue;
-            const auto& sequence = data.pinyin_sequence();
-            if (arc.to <= from || arc.to >= vertexCount || !data.is_usable() ||
-                !data.dictionary_match || data.phrase_id == kExtendedMatchId || data.is_corrected ||
-                data.english_context_only || sequence.is_edit_corrected_ || sequence.is_match_english_vocab_)
+            if (arc.to <= from || arc.to >= vertexCount || !is_normal_dictionary_arc(arc))
                 continue;
             normal[arc.to] = 1;
         }
@@ -688,7 +694,7 @@ bool coral::phonetics::CandidateDecoder::find_best_paths(
 				continue;
 			const bool english = data.pinyin_sequence().is_match_english_vocab_;
 			if (!requireEnglish && (english || data.english_context_only)) continue;
-            if (normal_only && (data.is_corrected || data.pinyin_sequence().is_edit_corrected_)) continue;
+            if (normal_only && !is_normal_dictionary_arc(arc)) continue;
 
 #ifdef _MSC_VER
 			// 预取下一跳的一元记录，减少 FstDecoder 访问 uni 表的缓存缺失。

@@ -198,7 +198,9 @@ void check_normal_input_priority(const std::filesystem::path& root) {
         "z'z's,70000000,住宅是,zhu'zhai'shi\n"
         "zai'shai'shi,80000000,在晒是,zai'shai'shi\nzhu'zhai'shi,70000000,住宅是,zhu'zhai'shi\n"
         "fa'wo,1000,发我,fa'wo\nshen'fen,20,身份,shen'fen\ns'f,20,身份,shen'fen\n"
-        "me,20,么,me\nsheng'ce,10,声测,sheng'ce\n");
+        "me,20,么,me\nsheng'ce,10,声测,sheng'ce\n"
+        "u,90000000,u,u\no,90000000,哦,o\nna'ge,90000000,那个,na'ge\n"
+        "n'g,90000000,那个,na'ge\nyong,1000,用,yong\n");
     write(dir / "m.csv", "prob,prev_word,next_word,prev_fullPinyin,next_fullPinyin\n"
         "-1,机器,上,ji'qi,shang\n");
     expect(build_resource_tables(dir / "l.csv", dir / "m.csv", dir / "mainlexicon.coral",
@@ -284,6 +286,23 @@ void check_normal_input_priority(const std::filesystem::path& root) {
     }
     run("afwo", u8"发我", true, false, kUnlimitedDirectCandidates);
     run("shenfme", u8"身份么", true, true, kUnlimitedDirectCandidates);
+    {
+        // 拉丁字母即使来自主词库，也不能保护 u + 哦 + 那个而压低正常纠错。
+        coral::phonetics::support::ParseArenaScope arena;
+        coral::phonetics::SyllableLattice graph;
+        coral::phonetics::CandidateLattice lattice;
+        coral::phonetics::ParseSequences sequences;
+        bool full = false, hit = false;
+        expect(graph.get_pinyin_sequences("uong", syllables, 30, sequences, full, false,
+            lattice, lexicon, hit, {}, {}, false, false), "letter dictionary fixture segmentation");
+        const auto& arcs = lattice.get_arc_array();
+        expect(std::any_of(arcs.begin(), arcs.end(), [](const auto& arc) {
+            return arc.data.dictionary_match && arc.data.phrase == "u";
+        }), "letter fixture exercises a dictionary match rather than raw fallback");
+        coral::phonetics::CandidateDecoder decoder;
+        expect(decoder.init(lattice, model), "letter dictionary fixture decoder");
+        expect(!decoder.has_normal_dictionary_path(), "dictionary letters do not protect an invalid Chinese path");
+    }
     {
         // 超过解码器总名额的高频纠错不能耗尽正常路径的状态预算。
         coral::phonetics::support::ParseArenaScope arena;
