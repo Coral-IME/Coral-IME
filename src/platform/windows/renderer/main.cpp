@@ -72,7 +72,6 @@ struct Palette
 	COLORREF border;
 	COLORREF text;
 	COLORREF divider;
-	COLORREF selectedBackground;
 	COLORREF selectedText;
 	COLORREF hoverBackground;
 };
@@ -269,9 +268,9 @@ Palette ToolbarPalette(bool dark)
 {
     if (dark)
         return { RGB(32, 46, 55), RGB(74, 96, 106), RGB(241, 246, 247),
-            RGB(90, 112, 122), RGB(12, 82, 94), RGB(166, 239, 230), RGB(53, 74, 83) };
+            RGB(90, 112, 122), RGB(166, 239, 230), RGB(53, 74, 83) };
     return { RGB(255, 255, 255), RGB(194, 208, 213), RGB(23, 39, 46),
-        RGB(185, 202, 207), RGB(207, 244, 240), RGB(3, 97, 122), RGB(232, 242, 243) };
+        RGB(185, 202, 207), RGB(3, 97, 122), RGB(232, 242, 243) };
 }
 
 HFONT CreateUiFont(int logicalPixels, UINT dpi, const std::string& configuredName = {})
@@ -1039,21 +1038,14 @@ void PresentToolbar(HWND window)
 	const float pillRadius = static_cast<float>(Scale(6, dpi));
 	const float pillTop = static_cast<float>(Scale(kToolbarPaddingY, dpi));
 	const float pillBottom = pillTop + static_cast<float>(Scale(kToolbarButtonSize, dpi));
-    // 语言是常驻状态，悬停时仍然保持选中颜色。分隔线位于两个按钮的间隙。
+    // 分隔线位于前两个按钮的间隙。
     const int language_x = kToolbarPaddingX + kToolbarButtonSize + kToolbarSpacing;
     const float divider = static_cast<float>(Scale(language_x - kToolbarSpacing / 2, dpi));
     const float inset = static_cast<float>(Scale(4, dpi));
     BlendRoundRect(canvas, divider, pillTop + inset, divider + borderW, pillBottom - inset,
         0.5f, palette.divider, 255);
-    const float language_left = static_cast<float>(Scale(language_x, dpi));
-    const float language_right = language_left + static_cast<float>(Scale(kToolbarButtonSize, dpi));
-    BlendRoundRect(canvas, language_left, pillTop, language_right, pillBottom, pillRadius,
-        palette.selectedBackground, 255);
-    if (g_toolbarHover == 1)
-        BlendRoundRect(canvas, language_left, pillTop, language_right, pillBottom, pillRadius,
-            palette.selectedText, 28);
-    else if (g_toolbarHover >= 0)
-    {
+	if (g_toolbarHover >= 0)
+	{
 		const float left = static_cast<float>(Scale(
 			kToolbarPaddingX + g_toolbarHover * (kToolbarButtonSize + kToolbarSpacing), dpi));
 		const float right = left + static_cast<float>(Scale(kToolbarButtonSize, dpi));
