@@ -6,7 +6,7 @@ on:
       version:
         description: '四段程序版本；生成含正式词库的未签名测试包'
         type: string
-        default: '1.0.0.15'
+        default: '1.0.0.18'
         required: true
       create_draft:
         description: '成功后创建测试版 Release 草稿'
@@ -24,7 +24,7 @@ on:
       release_description:
         description: '官网及客户端显示的简短更新说明'
         type: string
-        default: '修复部分 Python/Qt 应用激活输入法时的崩溃，并修复纠错候选盖过正常简拼的问题，例如 zmhaishi → 怎么还是。'
+        default: '更新设置界面样式与默认浅滩候选主题，调整悬浮工具栏配色，并修复候选窗收起时按实际宽度紧排和展开后列对齐的问题。'
 
 permissions:
   contents: read
