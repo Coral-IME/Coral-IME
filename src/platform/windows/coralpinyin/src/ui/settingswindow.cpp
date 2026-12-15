@@ -154,7 +154,7 @@ namespace
 		L"常规", L"按键", L"外观", L"词库和自学习", L"常用语和剪贴板", L"高级", L"语音输入", L"关于"
 	};
 	const wchar_t* PAGE_DESCRIPTIONS[PAGE_COUNT] = {
-		L"设置默认输入方式、字符形式与标点行为，只影响程序首次打开时的输入法状态",
+		L"设置新打开的应用默认使用的输入状态",
 		L"调整切换、翻页和候选词快捷键。",
 		L"调整候选窗口的大小、字体与皮肤。",
 		L"管理个人词库与输入习惯。",
@@ -208,6 +208,7 @@ namespace
 	};
 	HFONT g_fonts[F_COUNT] = {};
 	HBRUSH g_surfaceBrush = nullptr;
+    HICON g_shoal = nullptr;
 	std::wstring g_version;
 	std::vector<coral::settings::CandidateFont> g_candidateFonts;
 
@@ -373,6 +374,7 @@ namespace
 	// 拖入图片后以此通知码经 WM_COMMAND 转给主窗口。
 	constexpr WORD kImageDropped = 0x7001;
 	// 重建外观页会销毁发出通知的控件，因此投递到主窗口稍后执行。
+    constexpr UINT kRebuildRoutine = WM_APP + 5;
 	constexpr UINT kRebuildAppearance = WM_APP + 1;
 	constexpr UINT kRebuildPhrase = WM_APP + 2;
 	// 列表行右键：wParam = MAKEWPARAM(列表 ID, 行号)，lParam = 屏幕坐标。
@@ -653,9 +655,9 @@ namespace
 		// 模拟桌面：渐变底与几行“文档”，用来体现透明度。
 		const RectF frame{ 0.5f, 0.5f, static_cast<float>(client.right) - 0.5f,
 			static_cast<float>(client.bottom) - 0.5f };
-		FillGradientRoundRect(surface, frame, 10.0f, s.darkCaption ? 0xFF262A31 : 0xFFFFF0E5,
-			s.darkCaption ? 0xFF1E2A37 : 0xFFF5DECE);
-		const std::uint32_t ink = s.darkCaption ? 0x26FFFFFF : 0x246A4838;
+		FillGradientRoundRect(surface, frame, 10.0f, s.darkCaption ? 0xFF262A31 : 0xFFE7F6F6,
+			s.darkCaption ? 0xFF1E2A37 : 0xFFC8E2E6);
+		const std::uint32_t ink = s.darkCaption ? 0x26FFFFFF : 0x240C4959;
 		for (int i = 0; i < 9; ++i)
 		{
 			const float top = 18.0f + static_cast<float>(i) * 19.0f;
@@ -671,11 +673,11 @@ namespace
 		snapshot.visible = true;
 		snapshot.fontName = sConfig->getCandidateFontName();
 		snapshot.fontSize = (std::min)(sConfig->getCandidateFontSize(), 16);
-		static const char* const kWords[] = { "皮肤", "匹夫", "批复", "皮", "批", "匹", "辟",
-			"屁", "劈", "披", "疲", "脾", "琵琶", "啤酒", "媲美", "譬如", "僻静", "痞子",
-			"枇杷", "霹雳", "毗邻", "貔貅", "砒霜", "郫县", "皮革", "皮球", "批评", "批准",
-			"匹配", "疲惫", "脾气", "啤", "琶", "罴", "鼙", "陴", "埤", "蚍", "裨", "邳",
-			"皮蛋", "批发", "披风", "劈柴", "屁股", "譬喻", "僻", "睥", "仳", "圮" };
+        static const char* const kWords[] = {
+            "世界", "时节", "视界", "师姐", "使节", "石阶",
+            "十届", "市界", "时", "是", "事", "诗", "石", "式", "识", "试", "师", "市",
+            "始", "实", "示", "士", "食", "十", "世", "史", "室", "适", "失", "拾",
+            "施", "释", "驶", "饰", "势", "湿", "狮", "匙", "誓", "什" };
 		std::uint64_t id = 1;
 		for (const char* word : kWords)
 		{
@@ -686,12 +688,12 @@ namespace
 		}
 		coral::win32::CandidateView collapsed;
 		collapsed.setSkin(skin);
-		collapsed.update(hwnd, snapshot);
+		collapsed.update(hwnd, snapshot, g_dpi.dpi());
 		coral::win32::CandidateView expanded;
 		expanded.setSkin(skin);
 		snapshot.expanded = true;
-		snapshot.selection = 8;
-		expanded.update(hwnd, snapshot);
+		snapshot.selection = 5;
+		expanded.update(hwnd, snapshot, g_dpi.dpi());
 
 		const RECT upper = collapsed.panelRect();
 		const RECT lower = expanded.panelRect();
@@ -1114,6 +1116,8 @@ namespace
 		ButtonTone tone = ButtonTone::Normal;
 		bool keycap = false;
 		int group = 0;
+        enum class Segment { None, Left, Right };
+        Segment segment = Segment::None;
 		bool checked = false;
 		bool hover = false;
 		bool pressed = false;
@@ -1223,10 +1227,9 @@ namespace
 			const RectF track{ 0.0f, cy - trackHeight * 0.5f, static_cast<float>(s.switchWidth),
 				cy + trackHeight * 0.5f };
 			const float radius = trackHeight * 0.5f;
-			FillRoundRect(surface, track, radius, state.hover ? s.hover : s.surface);
-			StrokeRoundRect(surface, track, radius, 1.0f, enabled ? s.switchBorder : s.muted);
-			FillRoundRect(surface, track, radius, Fade(accent, p));
-			const float knob = (state.hover ? 7.0f : 6.0f);
+            const auto inactive = state.hover ? Mix(s.switchOff, s.text, 0.12f) : s.switchOff;
+            FillRoundRect(surface, track, radius, Mix(inactive, accent, p));
+            const float knob = radius - (state.hover ? 2.0f : 3.0f);
 			const float travel = track.right - track.left - 2.0f * (radius);
 			const float cx = track.left + radius + travel * p;
 			FillCircle(surface, cx, cy, knob, Mix(s.switchKnob, s.choiceMark, p));
@@ -1234,6 +1237,23 @@ namespace
 		}
 		case ControlKind::Radio:
 		{
+            if (state.segment != ControlState::Segment::None)
+            {
+                // 每半边仍为独立的单选控件，交界处把底槽延伸至裁剪区外。
+                const bool left = state.segment == ControlState::Segment::Left;
+                const RectF track{ left ? 0.0f : -8.0f, 0.0f, left ? width + 8.0f : width, height };
+                FillRoundRect(surface, track, 8.0f, s.segmentTrack);
+                const RectF tab{ 2.0f, 2.0f, width - 2.0f, height - 2.0f };
+                if (state.checked)
+                {
+                    DrawShadow(surface, tab, 6.0f, { 1.0f, 2.0f, 0.0f, s.lineStrong }, 1.0f);
+                    FillRoundRect(surface, tab, 6.0f, state.pressed ? s.pressed : s.surface);
+                    StrokeRoundRect(surface, tab, 6.0f, 1.0f, s.line);
+                }
+                else if (state.hover || state.pressed)
+                    FillRoundRect(surface, tab, 6.0f, state.pressed ? s.pressed : s.hover);
+                break;
+            }
 			const float cx = box * 0.5f;
 			if (state.checked)
 			{
@@ -1320,7 +1340,8 @@ namespace
 		{
 			if (state.tone == ButtonTone::Link)
 			{
-				DrawTextIn(dc, text, client, F_LINK, !enabled ? s.muted :
+                DrawTextIn(dc, text, client, GetDlgCtrlID(hwnd) == ID_R_FUZZY ? F_CONTROL : F_LINK,
+                    !enabled ? s.muted :
 					state.pressed ? s.linkPressed : state.hover ? s.linkHover : s.link,
 					DT_CENTER | DT_VCENTER);
 			}
@@ -1331,6 +1352,12 @@ namespace
 				DrawTextIn(dc, text, client, F_CONTROL, color, DT_CENTER | DT_VCENTER);
 			}
 		}
+        else if (state.segment != ControlState::Segment::None)
+        {
+            DrawTextIn(dc, text, client, state.checked ? F_NAV_ACTIVE : F_LABEL,
+                !enabled ? s.muted : state.checked ? s.accent : state.hover ? s.text : s.sub,
+                DT_CENTER | DT_VCENTER);
+        }
 		else if (state.keycap)
 		{
 			RECT rect = keycap;
@@ -1734,9 +1761,9 @@ namespace
 		void section(const wchar_t* title)
 		{
 			closeCard();
-			m_y += 18;
-			text({ m_left + 3, m_y, m_right - 3, m_y + 19 }, title, F_SECTION, &SettingsSkin::sub);
-			m_y += 19 + 8;
+			m_y += 24;
+            text({ m_left + 3, m_y, m_right - 3, m_y + 23 }, title, F_SECTION, &SettingsSkin::accent);
+            m_y += 23 + 10;
 			m_cardTop = m_y;
 			m_inCard = true;
 			m_rowIndex = 0;
@@ -1760,6 +1787,20 @@ namespace
 			const int width = Skin().choiceSize + 8 + MeasureText(m_measure, F_LABEL, caption).cx + 2;
 			return add(control(id, caption, state), width, 26);
 		}
+
+        void paired_choice(int first, const wchar_t* left, int second, const wchar_t* right)
+        {
+            ++m_group;
+            m_paired = true;
+            for (const bool leading : { true, false })
+            {
+                auto* state = new ControlState();
+                state->kind = ControlKind::Radio;
+                state->group = m_group;
+                state->segment = leading ? ControlState::Segment::Left : ControlState::Segment::Right;
+                add(control(leading ? first : second, leading ? left : right, state), 88, 34);
+            }
+        }
 
 		HWND check(int id, const wchar_t* caption, bool keycap)
 		{
@@ -2043,13 +2084,14 @@ namespace
 			const int top = m_y;
 			const bool described = !m_description.empty();
 			const int infoHeight = described ? 40 : 20;
-			const int gap = s.controlGap;
+            const int gap = m_paired ? 0 : s.controlGap;
+            m_paired = false;
 			int controlsHeight = 0;
 			for (const Pending& pending : m_pending)
 				controlsHeight = (std::max)(controlsHeight,
 					pending.height + (pending.scale.empty() ? 0 : 20));
 			if (m_rowIndex > 0)
-				m_layout.lines.push_back({ m_left + 1, top, m_right - 1, top + 1 });
+				m_layout.lines.push_back({ m_left + s.rowPaddingLeft, top, m_right - s.rowPaddingRight, top + 1 });
 
 			const int labelLeft = m_left + s.rowPaddingLeft;
 			int labelRight = m_right - s.rowPaddingRight;
@@ -2129,6 +2171,7 @@ namespace
 		int m_group = 0;
 		bool m_inCard = false;
 		bool m_hasRow = false;
+        bool m_paired = false;
 		bool m_stack = false;
 		std::wstring m_label;
 		std::wstring m_description;
@@ -2174,38 +2217,40 @@ SettingsSkin SettingsSkin::light()
 SettingsSkin SettingsSkin::dark()
 {
 	SettingsSkin skin;
-	skin.window = 0xFF1F2023;
-	skin.sidebar = 0xFF202C3C;
-	skin.surface = 0xFF2A2B2F;
-	skin.hover = 0xFF323338;
-	skin.pressed = 0xFF38393F;
+	skin.window = 0xFF152129;
+	skin.sidebar = 0xFF182A33;
+	skin.surface = 0xFF202E37;
+	skin.hover = 0xFF2A404A;
+	skin.pressed = 0xFF39515A;
 	skin.line = 0x1FFFFFFF;
 	skin.lineStrong = 0x33FFFFFF;
 	skin.lineHover = 0x4DFFFFFF;
-	skin.text = 0xFFE9EAED;
-	skin.sub = 0xFFA4A9B1;
-	skin.muted = 0xFF7C828B;
-	skin.accent = 0xFF4CA0E8;
-	skin.accentHover = 0xFF63AEEE;
-	skin.accentPressed = 0xFF3D8FD6;
-	skin.link = 0xFF63AEEE;
-	skin.linkHover = 0xFF8DC5F5;
-	skin.linkPressed = 0xFF4CA0E8;
-	skin.onAccent = 0xFF0E1A26;
+	skin.text = 0xFFF1F6F7;
+	skin.sub = 0xFFB2C5CA;
+	skin.muted = 0xFF91A6AC;
+	skin.accent = 0xFF9DE1D9;
+	skin.accentHover = 0xFFB1F0E8;
+	skin.accentPressed = 0xFF77C8C4;
+	skin.link = 0xFF9DE1D9;
+	skin.linkHover = 0xFFB1F0E8;
+	skin.linkPressed = 0xFF77C8C4;
+	skin.onAccent = 0xFF102F35;
 	skin.choiceMark = skin.onAccent;
 	skin.danger = 0xFFFF7B6E;
 	skin.navHover = 0x0FFFFFFF;
-	skin.navActive = 0xFF2A2B2F;
+	skin.navActive = 0xFF224953;
 	skin.navShadow = 0x33000000;
 	skin.cardShadow = 0x33000000;
 	skin.switchBorder = 0xFF9AA0A8;
-	skin.switchKnob = 0xFFC5C9CF;
 	skin.sliderTrack = 0xFF45474D;
 	skin.kbdFill = 0xFF25262A;
 	skin.scrollThumb = 0xFF4A4D53;
 	skin.scrollThumbHover = 0xFF63676E;
-	skin.heroFrom = 0xFF2A2B2F;
-	skin.heroTo = 0xFF1F2E3D;
+	skin.heroFrom = 0xFF202E37;
+	skin.heroTo = 0xFF224953;
+    skin.switchOff = 0xFF506671;
+    skin.segmentTrack = 0xFF192830;
+    skin.switchKnob = 0xFFF1F6F7;
 	skin.darkCaption = true;
 	return skin;
 }
@@ -2328,12 +2373,12 @@ void SettingsWindow::createFonts()
 	struct Spec { int pixels; int weight; };
 	constexpr Spec specs[F_COUNT] = {
 		{ 28, FW_BOLD },     // F_PAGE_TITLE（页面标题）
-		{ 22, FW_BOLD },     // F_SIDEBAR_TITLE（侧边栏标题）
+		{ 20, FW_BOLD },     // F_SIDEBAR_TITLE（侧边栏标题）
 		{ 15, FW_NORMAL },   // F_NAV
 		{ 15, FW_BOLD },     // F_NAV_ACTIVE（导航选中态）
 		{ 14, FW_NORMAL },   // F_LABEL
 		{ 13, FW_NORMAL },   // F_CONTROL
-		{ 13, FW_BOLD },     // F_SECTION
+		{ 16, FW_BOLD },     // F_SECTION
 		{ 12, FW_NORMAL },   // F_DESC
 		{ 12, FW_NORMAL },   // F_SMALL
 		{ 13, FW_NORMAL },   // F_LINK
@@ -2343,6 +2388,17 @@ void SettingsWindow::createFonts()
 			DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
 			CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, s_skin.fontName.c_str());
 	g_surfaceBrush = CreateSolidBrush(ToColorRef(s_skin.surface));
+    // 随窗口的 DPI 资源一同建立和释放，悬停重绘不再解码插图。
+    HMODULE module = GetModuleHandleW(nullptr);
+    if (HRSRC resource = FindResourceW(module, MAKEINTRESOURCEW(IDR_SHOAL), RT_RCDATA))
+    {
+        HGLOBAL data = LoadResource(module, resource);
+        auto* png = data ? static_cast<PBYTE>(LockResource(data)) : nullptr;
+        const int edge = g_dpi.pixels(ViewportLeft() - 1);
+        if (png)
+            g_shoal = CreateIconFromResourceEx(png, SizeofResource(module, resource),
+                TRUE, 0x00030000, edge, edge, LR_DEFAULTCOLOR);
+    }
 	if (s_hwnd)
 	{
 		const COLORREF caption = ToColorRef(s_skin.window);
@@ -2357,11 +2413,16 @@ void SettingsWindow::destroyFonts()
 	for (HFONT& font : g_fonts)
 		if (font) { DeleteObject(font); font = nullptr; }
 	if (g_surfaceBrush) { DeleteObject(g_surfaceBrush); g_surfaceBrush = nullptr; }
+    if (g_shoal) { DestroyIcon(g_shoal); g_shoal = nullptr; }
 }
 
 LRESULT CALLBACK SettingsWindow::wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
 	switch (msg) {
+    case kRebuildRoutine:
+        if ((GetDlgItem(s_pages[0], ID_R_SCHEME) != nullptr) != sConfig->getIsDoublepinyinMode())
+            rebuildPage((int)SettingsEnum::SettingType::routine);
+        return 0;
 	case kRebuildAppearance:
 		rebuildPage((int)SettingsEnum::SettingType::appearance);
 		return 0;
@@ -2533,7 +2594,8 @@ RECT SettingsWindow::navRect(int index)
 	const int ordinal = nav_ordinal(index);
 	if (ordinal < 0) return {};
 	const SettingsSkin& s = s_skin;
-	const int top = s.workspacePadding + 77 + ordinal * (s.navHeight + s.navGap);
+	const int top = s.workspacePadding + 65 + ordinal * (s.navHeight + s.navGap) +
+        (index == PAGE_COUNT - 1 ? 16 : 0);
 	return { s.workspacePadding, top, s.workspacePadding + s.sidebarWidth, top + s.navHeight };
 }
 
@@ -2557,7 +2619,10 @@ void SettingsWindow::paintSidebar(HDC dc)
 	surface.fill(s.sidebar);
 	FillRoundRect(surface, { static_cast<float>(ViewportLeft() - 1), 0.0f,
 		static_cast<float>(ViewportLeft()), static_cast<float>(client.bottom) }, 0.0f, s.line);
-	const int left = s.workspacePadding + 13;
+    const int left = s.workspacePadding + 10;
+    const float separator = static_cast<float>(navRect(PAGE_COUNT - 1).top - 10);
+    FillRoundRect(surface, { static_cast<float>(left), separator,
+        static_cast<float>(ViewportLeft() - left), separator + 1 }, 0, s.line);
 	for (int ordinal = 0; ordinal < nav_page_count(); ++ordinal) {
 		const int i = nav_page_index(ordinal);
 		const RECT item = navRect(i);
@@ -2566,24 +2631,28 @@ void SettingsWindow::paintSidebar(HDC dc)
 		if (i == s_currentPage) {
 			DrawShadow(surface, rect, radius, { 1.0f, 2.0f, 0.0f, s.navShadow }, 1.0f);
 			FillRoundRect(surface, rect, radius, s.navActive);
-			FillRoundRect(surface, { rect.left + 2.0f, rect.top + 12.0f, rect.left + 5.0f,
-				rect.bottom - 12.0f }, 1.5f, s.accent);
+            FillRoundRect(surface, { rect.left, rect.top + 7.0f, rect.left + 3.5f,
+                rect.bottom - 7.0f }, 1.75f, s.navMarker);
 		} else if (i == s_navHover) {
 			FillRoundRect(surface, rect, radius, s.navHover);
 		}
 		const float icon = static_cast<float>(s.navIconSize);
-		const bool strong = i == s_currentPage || i == s_navHover;
+		const bool active = i == s_currentPage;
 		StrokeSvgIcon(surface, kNavIcons[i].paths, kNavIcons[i].count,
 			static_cast<float>(item.left + 13), rect.top + (rect.bottom - rect.top - icon) * 0.5f,
-			icon, 24.0f, s.navIconStroke, strong ? s.text : s.sub);
+			icon, 24.0f, s.navIconStroke, active ? s.accent : s.text);
 	}
 	canvas.beginText();
 	HDC canvasDc = canvas.dc();
-	const int headingTop = s.workspacePadding + 11;
-	DrawTextIn(canvasDc, L"设置", { left, headingTop, ViewportLeft(), headingTop + 30 },
-		F_SIDEBAR_TITLE, s.text, DT_LEFT | DT_VCENTER);
-	DrawTextIn(canvasDc, L"个性化你的输入体验", { left, headingTop + 32, ViewportLeft(), headingTop + 51 },
-		F_CONTROL, s.sub, DT_LEFT | DT_VCENTER);
+    const int heading_top = s.workspacePadding + 3;
+    const int logo_size = g_dpi.pixels(40);
+    HICON logo = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr),
+        MAKEINTRESOURCEW(IDI_PINYIN), IMAGE_ICON, logo_size, logo_size, LR_SHARED));
+    if (logo)
+        DrawIconEx(canvasDc, g_dpi.pixels(left - 4), g_dpi.pixels(heading_top),
+            logo, logo_size, logo_size, 0, nullptr, DI_NORMAL);
+    DrawTextIn(canvasDc, L"珊瑚输入法", { left + 45, heading_top, ViewportLeft(), heading_top + 40 },
+        F_SIDEBAR_TITLE, s.text, DT_LEFT | DT_VCENTER);
 	for (int ordinal = 0; ordinal < nav_page_count(); ++ordinal) {
 		const int i = nav_page_index(ordinal);
 		RECT item = navRect(i);
@@ -2591,11 +2660,16 @@ void SettingsWindow::paintSidebar(HDC dc)
 		item.right -= 13;
 		const bool active = i == s_currentPage;
 		DrawTextIn(canvasDc, NAV_TITLES[i], item, active ? F_NAV_ACTIVE : F_NAV,
-			active || i == s_navHover ? s.text : s.sub, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+			active ? s.accent : s.text, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
 	}
-	const int footerBottom = client.bottom - s.workspacePadding - 2;
-	DrawTextIn(canvasDc, L"CORAL Pinyin · " + g_version,
-		{ left, footerBottom - 18, ViewportLeft(), footerBottom }, F_SMALL, s.muted, DT_LEFT | DT_VCENTER);
+    const int art_width = ViewportLeft() - 1;
+    const int space = static_cast<int>(client.bottom - navRect(PAGE_COUNT - 1).bottom);
+    if (g_shoal && space > 0)
+    {
+        const int art_height = (std::min)(art_width, space);
+        DrawIconEx(canvasDc, 0, g_dpi.pixels(client.bottom - art_height), g_shoal,
+            g_dpi.pixels(art_width), g_dpi.pixels(art_height), 0, nullptr, DI_NORMAL);
+    }
 	canvas.endText();
 	canvas.blit(dc, 0, 0);
 }
@@ -2806,33 +2880,35 @@ void SettingsWindow::createRoutinePage()
 	PageBuilder b(s_pages[index], g_layouts[index], bounds.right);
 	b.header(NAV_TITLES[index], PAGE_DESCRIPTIONS[index]);
 	b.section(L"输入模式");
-	b.row(L"拼音方案", L"选择全拼或双拼输入方式");
-	b.radio(ID_R_QUAN, L"全拼", true);
-	b.radio(ID_R_SHUANG, L"双拼");
-	b.row(L"双拼方案", L"仅在启用双拼时生效");
-	HWND scheme = b.combo(ID_R_SCHEME, 160, {});
-	for (const auto& [name, title] : enumDoublepinyinSchemes()) {
-		s_schemeNames.push_back(name);
-		SendMessageW(scheme, CB_ADDSTRING, 0, (LPARAM)title.c_str());
-	}
-	b.row(L"默认语言");
-	b.radio(ID_R_DEFZH, L"中文", true);
-	b.radio(ID_R_DEFEN, L"英文");
-	b.row(L"汉字形式");
-	b.radio(ID_R_JIAN, L"简体", true);
-	b.radio(ID_R_FAN, L"繁体");
+    b.row(L"拼音方案");
+    b.paired_choice(ID_R_QUAN, L"全拼", ID_R_SHUANG, L"双拼");
+    s_schemeNames.clear();
+    if (sConfig->getIsDoublepinyinMode())
+    {
+        b.row(L"双拼方案");
+        HWND scheme = b.combo(ID_R_SCHEME, 176, {});
+        for (const auto& [name, title] : enumDoublepinyinSchemes())
+        {
+            s_schemeNames.push_back(name);
+            SendMessageW(scheme, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(title.c_str()));
+        }
+    }
+    b.row(L"默认语言");
+    b.paired_choice(ID_R_DEFZH, L"中文", ID_R_DEFEN, L"英文");
+    b.row(L"汉字形式");
+    b.paired_choice(ID_R_JIAN, L"简体", ID_R_FAN, L"繁体");
 
-	b.section(L"字符与标点");
-	b.row(L"字符宽度");
-	b.radio(ID_R_BANJIAO, L"半角", true);
-	b.radio(ID_R_QUANJIAO, L"全角");
-	b.row(L"中文模式下使用英文标点");
-	b.toggle(ID_R_ENPUNCT);
-	b.row(L"拼音纠错", L"自动修正常见的拼音输入错误");
-	b.button(ID_R_FUZZY, L"模糊音设置");
+    b.section(L"字符与标点");
+    b.row(L"字符宽度");
+    b.paired_choice(ID_R_BANJIAO, L"半角", ID_R_QUANJIAO, L"全角");
+    b.row(L"中文模式下使用英文标点");
+    b.toggle(ID_R_ENPUNCT);
+
+    b.section(L"输入行为");
+    b.row(L"拼音纠错", L"自动修正常见的拼音输入错误");
+    b.button(ID_R_FUZZY, L"模糊音设置  ›", ButtonTone::Link);
 	b.toggle(ID_R_CORRECT);
 
-	b.section(L"输入行为");
 	b.row(L"符号自动配对补全");
 	b.toggle(ID_L_AUTOSYMBOL);
 	b.row(L"数字后输入英文符号");
@@ -3102,7 +3178,10 @@ void SettingsWindow::switchPage(int index)
 
 void SettingsWindow::loadAllPages()
 {
-	loadRoutinePage();
+    if ((GetDlgItem(s_pages[0], ID_R_SCHEME) != nullptr) != sConfig->getIsDoublepinyinMode())
+        rebuildPage((int)SettingsEnum::SettingType::routine);
+    else
+        loadRoutinePage();
 	loadKeyboardPage();
 	loadAppearancePage();
 	loadLexiconPage();
@@ -3141,7 +3220,6 @@ void SettingsWindow::loadRoutinePage()
 			if (s_schemeNames[i] == cur) sel = (int)i;
 		SendMessageW(scheme, CB_SETCURSEL, sel >= 0 ? sel : 0, 0);
 	}
-	EnableWindow(GetDlgItem(p, ID_R_SCHEME), sConfig->getIsDoublepinyinMode());
 }
 
 void SettingsWindow::loadKeyboardPage()
@@ -3294,14 +3372,18 @@ void SettingsWindow::rebuildPage(int index)
 {
 	DpiContext context(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 	using SettingsEnum::SettingType;
-	if (index != (int)SettingType::appearance && index != (int)SettingType::phrase) return;
+	if (index != (int)SettingType::appearance && index != (int)SettingType::phrase &&
+        index != (int)SettingType::routine) return;
 	HWND page = s_pages[index];
 	if (!page) return;
 	SendMessageW(page, WM_SETREDRAW, FALSE, 0);
 	while (HWND child = GetWindow(page, GW_CHILD))
 		DestroyWindow(child);
 	g_layouts[index] = PageLayout();
-	if (index == (int)SettingType::appearance) {
+    if (index == (int)SettingType::routine) {
+        createRoutinePage();
+        loadRoutinePage();
+    } else if (index == (int)SettingType::appearance) {
 		createAppearancePage();
 		loadAppearancePage();
 	} else {
@@ -3688,8 +3770,12 @@ void SettingsWindow::onCommand(WPARAM wParam, LPARAM lParam)
             MessageBoxW(s_hwnd, L"无法打开麦克风检测，请重启 CORAL 拼音后重试。", L"语音输入", MB_OK | MB_ICONWARNING);
         break;
 	// ---- 常规页 ----
-	case ID_R_QUAN: sConfig->setDoublepinyinMode(false); EnableWindow(GetDlgItem(s_pages[0], ID_R_SCHEME), FALSE); break;
-	case ID_R_SHUANG: sConfig->setDoublepinyinMode(true); EnableWindow(GetDlgItem(s_pages[0], ID_R_SCHEME), TRUE); break;
+    case ID_R_QUAN:
+    case ID_R_SHUANG:
+        sConfig->setDoublepinyinMode(id == ID_R_SHUANG);
+        // 待单选控件完成本次消息处理，再按当前设置重排页面。
+        PostMessageW(s_hwnd, kRebuildRoutine, 0, 0);
+        break;
 	case ID_R_SCHEME:
 		if (code == CBN_SELENDOK) {
 			HWND c = GetDlgItem(s_pages[0], ID_R_SCHEME);

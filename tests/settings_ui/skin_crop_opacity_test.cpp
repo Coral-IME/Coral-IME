@@ -88,13 +88,24 @@ int main(int argc, char** argv) {
         const auto default_theme = CandidateThemeConfig::parse("");
         Require(default_theme.solid == kCandidateDefaultSolidPreset &&
             default_theme.effectivePalette(false).background == 0xFFFFFFFF &&
-            default_theme.effectivePalette(false).selectedBackground == 0xFFFFE1D1,
-            "Unconfigured candidate theme must use coral orange");
+            default_theme.effectivePalette(false).selectedBackground == 0xFF03617A &&
+            default_theme.effectivePalette(true).selectedBackground == 0xFF9DE1D9,
+            "Unconfigured candidate theme must use Shoal");
+        const auto light = CandidateSkin::themed("light", "", "");
+        const auto dark = CandidateSkin::themed("dark", "", "");
+        Require(light.selectedText == 0xFFFFFFFF && light.selectedFill == 0xFF03617A &&
+            dark.selectedText == 0xFF102F35 && dark.selectedFill == 0xFF9DE1D9,
+            "Default renderer and appearance preview disagree");
+        Require(light.selectionAnimationMs == 0 && dark.selectionAnimationMs == 0,
+            "High contrast text and background must change together");
+        Require(CandidateThemeConfig::parse("k:s|s:5").effectivePalette(false).selectedBackground == 0xFFFFE1D1 &&
+            CandidateThemeConfig::parse("k:s|s:5").effectivePalette(true).selectedBackground == 0xFF68402D,
+            "Explicit coral orange skin selection was lost");
         Require(CandidateThemeConfig::parse("k:s|s:0").effectivePalette(false).selectedBackground == 0xFFE6EEFB &&
             CandidateThemeConfig::parse("k:s|s:1").effectivePalette(false).selectedBackground == 0xFF2D4FD1,
             "Existing sky-blue and ultramarine skin IDs must keep their palettes");
         Require(CandidateThemeConfig::parse(default_theme.serialize()).solid == kCandidateDefaultSolidPreset,
-            "Default coral theme did not survive persistence");
+            "Default Shoal theme did not survive persistence");
         Require(CandidateThemeConfig::parse("k:i|o:65").imageOpacity == 100,
             "Existing skins must keep original image strength");
         auto config = CandidateThemeConfig::parse("k:i|i:3|o:65|a:40|x:png|r:8");

@@ -148,6 +148,20 @@ CandidateSkin CandidateSkin::themed(bool darkMode, const CandidateThemeConfig& c
 	skin.scrollThumb = tint(palette.text, 0x38);
 	skin.scrollThumbActive = tint(palette.text, 0x61);
 	skin.panel = palette.background;
+    if (config.kind == CandidateBackground::Solid && config.solid == kCandidateDefaultSolidPreset &&
+        !config.customPalette)
+    {
+        // 保持候选容量与点击区域不变，只调整浅滩的层次和轮廓。
+        skin.border = darkMode ? 0x36D3F1F3 : 0x30113644;
+        skin.index = darkMode ? 0xFFA3B9C0 : 0xFF667D86;
+        skin.selectedIndex = darkMode ? 0xFF26535D : 0xFFD6F4F5;
+        skin.selectedRing = 0;
+        skin.itemRadius = 6;
+        skin.center_items = true;
+        // 深色高亮与白色文字必须同时切换，避免滑动时短暂白底白字。
+        skin.selectionAnimationMs = 0;
+        skin.panelRadius = 9;
+    }
 	if (config.kind == CandidateBackground::Gradient)
 	{
 		skin.background = CandidateBackground::Gradient;
@@ -272,7 +286,7 @@ void CandidateView::clear()
 	m_scrollDragging = false;
 }
 
-void CandidateView::update(HWND window, const composition::CandidateRenderSnapshot& snapshot)
+void CandidateView::update(HWND window, const composition::CandidateRenderSnapshot& snapshot, UINT canvas_dpi)
 {
 	// 只有未变化（或仅追加）列表内的选中移动才做动画；
 	// 新输入、展开/折叠与尺寸变化都直接跳到新布局。
@@ -291,7 +305,7 @@ void CandidateView::update(HWND window, const composition::CandidateRenderSnapsh
 	m_snapshot = snapshot;
     m_hintText = ToWide(snapshot.hint);
     m_hintRect = {};
-	m_dpi = WindowDpi(window);
+	m_dpi = canvas_dpi ? canvas_dpi : WindowDpi(window);
 	if (!m_dpi) m_dpi = 96;
 	m_skin = m_customSkin ? *m_customSkin :
 		CandidateSkin::themed(snapshot.theme, snapshot.skin, snapshot.skinImage);
@@ -462,8 +476,9 @@ void CandidateView::update(HWND window, const composition::CandidateRenderSnapsh
 		const int right = originX + contentWidth * (slot.column + slot.span) / slot.grid;
 		const int top = originY + static_cast<int>(cell.row) * rowHeight;
 		cell.bounds = { left, top, right, top + rowHeight };
-		cell.number = { left + itemPadding, top,
-			left + itemPadding + static_cast<int>(digit.cx), top + rowHeight };
+        const int extra = skin.center_items && !list ? (std::max)(0, right - left - desired[i]) / 2 : 0;
+        const int number_left = left + itemPadding + extra;
+        cell.number = { number_left, top, number_left + static_cast<int>(digit.cx), top + rowHeight };
 		cell.text = { cell.number.right + indexGap, top,
 			right - itemPadding - (list ? scaled(kListBadgeWidth) : 0), top + rowHeight };
 		m_itemCenters.push_back(static_cast<std::uint32_t>((left + right) / 2));

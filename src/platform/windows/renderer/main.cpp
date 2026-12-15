@@ -36,7 +36,7 @@ constexpr int kToolbarButtonSize = 26;
 constexpr int kToolbarPaddingX = 10;
 constexpr int kToolbarPaddingY = 4;
 constexpr int kToolbarSpacing = 10;
-constexpr int kToolbarRadius = 5;
+constexpr int kToolbarRadius = 9;
 constexpr int kToolbarButtonCount = 5;
 bool g_speech_toolbar_enabled = false;
 std::unique_ptr<SharedMemoryConfig> g_toolbar_preferences;
@@ -71,7 +71,7 @@ struct Palette
 	COLORREF background;
 	COLORREF border;
 	COLORREF text;
-	COLORREF secondaryText;
+	COLORREF divider;
 	COLORREF selectedBackground;
 	COLORREF selectedText;
 	COLORREF hoverBackground;
@@ -267,11 +267,11 @@ bool IsDarkTheme(const std::string& theme)
 
 Palette ToolbarPalette(bool dark)
 {
-	if (dark)
-		return { RGB(46, 46, 50), RGB(80, 80, 86), RGB(238, 238, 242),
-			RGB(238, 238, 242), RGB(66, 66, 72), RGB(238, 238, 242), RGB(66, 66, 72) };
-	return { RGB(249, 249, 250), RGB(225, 225, 228), RGB(32, 33, 39),
-		RGB(32, 33, 39), RGB(235, 235, 237), RGB(32, 33, 39), RGB(235, 235, 237) };
+    if (dark)
+        return { RGB(32, 46, 55), RGB(74, 96, 106), RGB(241, 246, 247),
+            RGB(90, 112, 122), RGB(12, 82, 94), RGB(166, 239, 230), RGB(53, 74, 83) };
+    return { RGB(255, 255, 255), RGB(194, 208, 213), RGB(23, 39, 46),
+        RGB(185, 202, 207), RGB(207, 244, 240), RGB(3, 97, 122), RGB(232, 242, 243) };
 }
 
 HFONT CreateUiFont(int logicalPixels, UINT dpi, const std::string& configuredName = {})
@@ -1036,11 +1036,24 @@ void PresentToolbar(HWND window)
 	BlendRoundRect(canvas, borderW, borderW, static_cast<float>(width) - borderW,
 		static_cast<float>(height) - borderW, std::max(1.0f, radius - borderW),
 		palette.background, 255);
-	const float pillRadius = static_cast<float>(Scale(3, dpi));
+	const float pillRadius = static_cast<float>(Scale(6, dpi));
 	const float pillTop = static_cast<float>(Scale(kToolbarPaddingY, dpi));
 	const float pillBottom = pillTop + static_cast<float>(Scale(kToolbarButtonSize, dpi));
-	if (g_toolbarHover >= 0)
-	{
+    // 语言是常驻状态，悬停时仍然保持选中颜色。分隔线位于两个按钮的间隙。
+    const int language_x = kToolbarPaddingX + kToolbarButtonSize + kToolbarSpacing;
+    const float divider = static_cast<float>(Scale(language_x - kToolbarSpacing / 2, dpi));
+    const float inset = static_cast<float>(Scale(4, dpi));
+    BlendRoundRect(canvas, divider, pillTop + inset, divider + borderW, pillBottom - inset,
+        0.5f, palette.divider, 255);
+    const float language_left = static_cast<float>(Scale(language_x, dpi));
+    const float language_right = language_left + static_cast<float>(Scale(kToolbarButtonSize, dpi));
+    BlendRoundRect(canvas, language_left, pillTop, language_right, pillBottom, pillRadius,
+        palette.selectedBackground, 255);
+    if (g_toolbarHover == 1)
+        BlendRoundRect(canvas, language_left, pillTop, language_right, pillBottom, pillRadius,
+            palette.selectedText, 28);
+    else if (g_toolbarHover >= 0)
+    {
 		const float left = static_cast<float>(Scale(
 			kToolbarPaddingX + g_toolbarHover * (kToolbarButtonSize + kToolbarSpacing), dpi));
 		const float right = left + static_cast<float>(Scale(kToolbarButtonSize, dpi));
@@ -1062,7 +1075,7 @@ void PresentToolbar(HWND window)
 		toolbar.englishPunctuation ? L".," : L"\u3002\uff0c",
 		toolbar.full_width ? L"\u5168" : L"\u534a",
 		toolbar.traditional ? L"\u7e41" : L"\u7b80" };
-	HFONT font = CreateUiFont(14, dpi);
+	HFONT font = CreateUiFont(16, dpi);
 	HGDIOBJ oldFont = ::SelectObject(dc, font);
 	::SetBkMode(dc, TRANSPARENT);
 	::SetTextColor(dc, palette.text);
@@ -1073,7 +1086,7 @@ void PresentToolbar(HWND window)
 			left + Scale(kToolbarButtonSize, dpi), Scale(kToolbarPaddingY + kToolbarButtonSize, dpi) };
 		if (i == 0)
 		{
-			const int iconSize = Scale(20, dpi);
+			const int iconSize = Scale(25, dpi);
 			HICON icon = static_cast<HICON>(::LoadImageW(::GetModuleHandleW(nullptr),
 				MAKEINTRESOURCEW(IDI_TOOLBAR_LOGO), IMAGE_ICON, iconSize, iconSize, LR_SHARED));
 			if (icon)
@@ -1095,7 +1108,23 @@ void PresentToolbar(HWND window)
             SelectObject(dc, old_brush); SelectObject(dc, old_pen); DeleteObject(pen);
         }
         else
-			::DrawTextW(dc, labels[i - 1], -1, &item, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        {
+            ::SetTextColor(dc, i == 1 ? palette.selectedText : palette.text);
+            // 两个全角标点共占两个字宽，单独居中并抬高其基线，避免逗号被裁切。
+            if (i == 2 && !toolbar.englishPunctuation)
+            {
+                const int center = (item.left + item.right) / 2;
+                for (int n = 0; n < 2; ++n)
+                {
+                    const int x = center + Scale(n == 0 ? -2 : 9, dpi);
+                    RECT glyph{ x - Scale(9, dpi), item.top - Scale(5, dpi),
+                        x + Scale(9, dpi), item.bottom - Scale(5, dpi) };
+                    ::DrawTextW(dc, labels[1] + n, 1, &glyph, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                }
+            }
+            else
+                ::DrawTextW(dc, labels[i - 1], -1, &item, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
 	}
 	::GdiFlush();
 	::SelectObject(dc, oldFont);

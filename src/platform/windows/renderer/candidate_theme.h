@@ -40,9 +40,9 @@ struct CandidateImagePreset
 	CandidatePalette palette[2];
 };
 
-constexpr int kCandidateSolidPresetCount = 6;
+constexpr int kCandidateSolidPresetCount = 7;
 // 新预设只能追加，使已持久化的数字选择保持原有含义。
-constexpr int kCandidateDefaultSolidPreset = 5;
+constexpr int kCandidateDefaultSolidPreset = 6;
 constexpr int kCandidateGradientPresetCount = 4;
 constexpr int kCandidateImagePresetCount = 3;
 const CandidateSolidPreset& CandidateSolidPresetAt(int index);

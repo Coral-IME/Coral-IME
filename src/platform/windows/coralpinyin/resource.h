@@ -5,6 +5,7 @@
 #define IDS_PROJNAME                    100
 #define IDD_SETTING                     101
 #define IDI_PINYIN                      102
+#define IDR_SHOAL                       111
 #define IDD_SETTING_BASE                103
 #define IDD_SETTING_ABOUT               105
 #define IDD_ACCOUNTWEBVIEW				106

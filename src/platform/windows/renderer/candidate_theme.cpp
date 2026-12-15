@@ -22,7 +22,7 @@ namespace
 using Microsoft::WRL::ComPtr;
 using soft::Lerp;
 
-// 既有索引保持原有的浅色/深色配色；珊瑚色追加在后。
+// 配置按编号存储，新增预设只在末尾追加。
 const CandidateSolidPreset kSolidPresets[kCandidateSolidPresetCount] = {
 	{ L"浅天蓝", {
 		{ 0xFF1F2329, 0xFF275F9E, 0xFFFCFCFD, 0xFFE6EEFB },
@@ -42,6 +42,9 @@ const CandidateSolidPreset kSolidPresets[kCandidateSolidPresetCount] = {
 	{ L"珊瑚橘", {
 		{ 0xFF4A3027, 0xFFA64224, 0xFFFFFFFF, 0xFFFFE1D1 },
 		{ 0xFFF4DED3, 0xFFFFC4A5, 0xFF30231E, 0xFF68402D } } },
+    { L"浅滩", {
+        { 0xFF17272E, 0xFFFFFFFF, 0xFFFFFFFF, 0xFF03617A },
+        { 0xFFF1F6F7, 0xFF102F35, 0xFF202E37, 0xFF9DE1D9 } } },
 };
 
 const CandidateGradientPreset kGradientPresets[kCandidateGradientPresetCount] = {

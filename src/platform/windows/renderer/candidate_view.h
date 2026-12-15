@@ -63,6 +63,7 @@ struct CandidateSkin
 	int rowHeight = 32;
 	int itemInsetY = 2;
 	int itemRadius = 7;
+    bool center_items = false;
 	int itemPaddingX = composition::CandidateRowMetrics::kItemPaddingX;
 	int itemGap = 2;
 	int indexGap = composition::CandidateRowMetrics::kIndexGap;
@@ -128,7 +129,8 @@ public:
 		std::size_t ordinal = 0;
 	};
 
-	void update(HWND window, const composition::CandidateRenderSnapshot& snapshot);
+    // 嵌入设置预览时与画布共用 DPI，独立弹窗按所在窗口取值。
+    void update(HWND window, const composition::CandidateRenderSnapshot& snapshot, UINT canvas_dpi = 0);
 	void clear();
 	// 使面板（不含阴影）紧靠锚点的窗口位置。
 	POINT place(const RECT& anchor, const RECT& work, int gap) const;

@@ -122,6 +122,8 @@ void check_scale(HWND window, UINT dpi, const std::filesystem::path& output)
     SendMessageW(viewport, WM_LBUTTONUP, 0, 0);
     require(g_scrollDrag.page == -1, "Scrollbar did not release capture");
     SettingsWindow::scrollPage(0, 0);
+    require(g_shoal != nullptr, "Sidebar artwork could not be loaded");
+    save_page(window, output / ("shoal-" + std::to_string(dpi) + ".png"));
     HWND toggle = GetDlgItem(SettingsWindow::s_pages[0], ID_R_ENPUNCT);
     const LRESULT before = SendMessageW(toggle, BM_GETCHECK, 0, 0);
     SendMessageW(toggle, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(scale.pixels(20), scale.pixels(12)));
@@ -222,6 +224,34 @@ void check_shortcut_conflicts(HWND window, const std::filesystem::path& output)
     _putenv_s("CORAL_LANGENGINE_DATA_DIR", scratch.string().c_str());
     sConfig->init(ini_path.string());
     SettingsWindow::loadAllPages();
+    // 通过真实的单选控件和延迟布局消息来回切换，校验配置和页面同时变化。
+    SettingsWindow::switchPage(0);
+    HWND routine = SettingsWindow::s_pages[0];
+    const int initial_height = g_layouts[0].height;
+    require(!GetDlgItem(routine, ID_R_SCHEME), "Full pinyin should not show a scheme selector");
+    for (bool use_double : { true, false, true, false }) {
+        const int id = use_double ? ID_R_SHUANG : ID_R_QUAN;
+        HWND button = GetDlgItem(routine, id);
+        require(button != nullptr, "Pinyin choice missing");
+        SendMessageW(button, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(12, 12));
+        SendMessageW(button, WM_LBUTTONUP, 0, MAKELPARAM(12, 12));
+        MSG layout{};
+        require(PeekMessageW(&layout, window, kRebuildRoutine, kRebuildRoutine, PM_REMOVE),
+            "Changing pinyin mode did not schedule layout");
+        DispatchMessageW(&layout);
+        require(sConfig->getIsDoublepinyinMode() == use_double &&
+            SendDlgItemMessageW(routine, id, BM_GETCHECK, 0, 0) == BST_CHECKED &&
+            SendDlgItemMessageW(routine, use_double ? ID_R_QUAN : ID_R_SHUANG, BM_GETCHECK, 0, 0) == BST_UNCHECKED,
+            "Pinyin segment selection failed");
+        HWND scheme = GetDlgItem(routine, ID_R_SCHEME);
+        require((scheme != nullptr) == use_double &&
+            (use_double ? g_layouts[0].height > initial_height : g_layouts[0].height == initial_height),
+            "Scheme row did not expand and collapse with the selected mode");
+        if (scheme)
+            require(SendMessageW(scheme, CB_GETCOUNT, 0, 0) == static_cast<LRESULT>(SettingsWindow::s_schemeNames.size()),
+                "Stale scheme names after switching pinyin mode");
+    }
+    std::cout << "[PASS] Pinyin segments, persisted mode and conditional scheme layout\n";
     HWND advanced = SettingsWindow::s_pages[5];
     HWND keyboard = SettingsWindow::s_pages[1];
     const auto click = [](HWND page, int id, bool checked) {
