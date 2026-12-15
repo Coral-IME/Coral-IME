@@ -368,57 +368,29 @@ void CandidateView::update(HWND window, const composition::CandidateRenderSnapsh
 	::SelectObject(dc, oldFont);
 	::ReleaseDC(window, dc);
 
-	const auto spanOf = [&](std::size_t i, int grid) {
-		return (std::clamp)((desired[i] * grid + available - 1) / available, 1, grid);
-	};
-	const auto rowEnd = [&](std::size_t start, int grid) {
-		int column = 0;
-		std::size_t i = start;
-		for (; i < count; ++i)
-		{
-			const int span = spanOf(i, grid);
-			if (column && column + span > grid) break;
-			column += span;
-		}
-		return i;
-	};
-	struct Slot
-	{
-		int column;
-		int span;
-		int grid;
-	};
-	std::vector<Slot> slots;
-	slots.reserve(count);
-	for (std::size_t start = 0, row = 0; start < count; ++row)
-	{
-		// 折叠行遍历全部列数以容纳最多词语，例如四字词用五列即可填满一行。
-		// 展开模式继续使用原有网格；窗口宽度始终固定。
-		int grid = list ? 1 : columns;
-		std::size_t end = list ? start + 1 : rowEnd(start, grid);
-		for (int candidate = 1; !list && !snapshot.expanded && candidate <= collapsedColumns;
-			++candidate)
-		{
-			const std::size_t candidateEnd = rowEnd(start, candidate);
-			if (candidateEnd > end)
-			{
-				grid = candidate;
-				end = candidateEnd;
-			}
-		}
-		m_rowStarts.push_back(static_cast<std::uint32_t>(start));
-		for (int column = 0; start < end; ++start)
-		{
-			Cell cell;
-			cell.index = start;
-			cell.row = row;
-			cell.ordinal = m_cells.size() - m_rowStarts.back();
-			m_cells.push_back(cell);
-			const int span = list ? 1 : spanOf(start, grid);
-			slots.push_back({ column, span, grid });
-			column += span;
-		}
-	}
+    // 收起态直接累计实测像素，展开态按列对齐。列表仍然每项独占一行。
+    const bool compact = !list && !snapshot.expanded;
+    const int row_units = list ? 1 : compact ? available : columns;
+    for (std::size_t i = 0, row = 0; i < count; ++row)
+    {
+        m_rowStarts.push_back(static_cast<std::uint32_t>(i));
+        int used = 0;
+        for (int ordinal = 0; i < count && (!compact || ordinal < collapsedColumns); ++ordinal)
+        {
+            const int width = (std::clamp)(desired[i], 1, available);
+            const int span = compact ? width : (width * row_units + available - 1) / available;
+            if (used + span > row_units) break;
+            Cell cell;
+            cell.index = i++;
+            cell.row = row;
+            cell.ordinal = ordinal;
+            // 暂存行内边界，确定滚动条是否可见后再换算为窗口坐标。
+            cell.bounds.left = used;
+            used += span;
+            cell.bounds.right = used;
+            m_cells.push_back(cell);
+        }
+    }
 
 	const int current = static_cast<int>(selectedRow());
 	if (!snapshot.expanded)
@@ -471,12 +443,14 @@ void CandidateView::update(HWND window, const composition::CandidateRenderSnapsh
 	for (std::size_t i = 0; i < m_cells.size(); ++i)
 	{
 		Cell& cell = m_cells[i];
-		const Slot& slot = slots[i];
-		const int left = originX + contentWidth * slot.column / slot.grid;
-		const int right = originX + contentWidth * (slot.column + slot.span) / slot.grid;
+        const auto position = [&](int unit) {
+            return originX + (compact ? unit : contentWidth * unit / row_units);
+        };
+        const int left = position(cell.bounds.left);
+        const int right = position(cell.bounds.right);
 		const int top = originY + static_cast<int>(cell.row) * rowHeight;
 		cell.bounds = { left, top, right, top + rowHeight };
-        const int extra = skin.center_items && !list ? (std::max)(0, right - left - desired[i]) / 2 : 0;
+        const int extra = skin.center_items && !list && snapshot.expanded ? (std::max)(0, right - left - desired[i]) / 2 : 0;
         const int number_left = left + itemPadding + extra;
         cell.number = { number_left, top, number_left + static_cast<int>(digit.cx), top + rowHeight };
 		cell.text = { cell.number.right + indexGap, top,

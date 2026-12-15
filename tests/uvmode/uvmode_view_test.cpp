@@ -154,6 +154,39 @@ int main(int argc, char** argv) {
     snapshot.candidates.insert(snapshot.candidates.begin(), {99, Utf8(std::wstring(60, L'\x8bcd')), ""});
     view.update(window, snapshot);
     CHECK(view.rowCount() == 2 && view.rowStarts()[1] == 1 && view.itemCenters().size() == 3);
+    // 收起时按内容紧排，末尾留白不选词。展开后相同两行的列中心必须对齐。
+    snapshot.candidates.clear();
+    for (auto word : {u8"是不是不", u8"是不是", u8"是", u8"时", u8"事"})
+        snapshot.candidates.push_back({snapshot.candidates.size() + 1, word, ""});
+    for (UINT dpi : {96u, 120u, 144u, 192u}) {
+        view.update(window, snapshot, dpi);
+        const auto centers = view.itemCenters();
+        const RECT toggle = view.expandRect();
+        const LONG y = (toggle.top + toggle.bottom) / 2;
+        CHECK(view.rowCount() == 1 && centers.size() == 5);
+        CHECK(centers[1] - centers[0] > centers[4] - centers[3]);
+        CHECK(centers[0] < view.panelRect().left + MulDiv(56, dpi, 96));
+        for (int i = 0; i < 5; ++i)
+            CHECK(view.hit({static_cast<LONG>(centers[i]), y}) == i);
+        CHECK(!view.clickableAt({toggle.left - MulDiv(40, dpi, 96), y}));
+        CHECK(view.clickableAt({(toggle.left + toggle.right) / 2, y}));
+        if (dpi == 144) CHECK(Save(view, std::filesystem::path(argv[1]) / "compact.bmp"));
+        for (int i = 0; i < 5; ++i) {
+            auto item = snapshot.candidates[i];
+            item.id += 5;
+            snapshot.candidates.push_back(item);
+        }
+        snapshot.expanded = true;
+        view.update(window, snapshot, dpi);
+        CHECK(view.rowCount() == 2 && view.rowStarts()[1] == 5);
+        for (int i = 0; i < 5; ++i) CHECK(view.itemCenters()[i] == view.itemCenters()[i + 5]);
+        CHECK(view.itemCenters()[0] > centers[0]);
+        if (dpi == 144) CHECK(Save(view, std::filesystem::path(argv[1]) / "grid.bmp"));
+        snapshot.expanded = false;
+        snapshot.candidates.resize(5);
+        view.update(window, snapshot, dpi);
+        CHECK(view.itemCenters() == centers);
+    }
     snapshot.candidates.clear();
     snapshot.expanded = false;
     snapshot.hint = Utf8(specialModeHint(SpecialMode::Symbols, L"uu", false));

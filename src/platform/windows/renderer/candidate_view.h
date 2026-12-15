@@ -68,9 +68,8 @@ struct CandidateSkin
 	int itemGap = 2;
 	int indexGap = composition::CandidateRowMetrics::kIndexGap;
 	int indexFontSize = 12;
-	// 面板宽度固定；行是至少 minItemWidth 宽的列网格，
-	// 候选词条按其文本需要占用若干列。折叠行
-	// 在能显示更多词语时，可使用最多 collapsedMaxColumns 列的更细网格。
+    // 面板宽度固定。收起时按实测宽度紧排，最多显示 collapsedMaxColumns 项；
+    // 展开时使用等宽列，长词可跨列。
 	int panelWidth = composition::CandidateRowMetrics::kPanelWidth;
 	int minItemWidth = 72;
 	int maxColumns = 6;
