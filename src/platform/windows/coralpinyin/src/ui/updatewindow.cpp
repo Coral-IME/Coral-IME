@@ -9,8 +9,12 @@ namespace {
 using namespace coral::win32::soft;
 using coral::settings_ui::DpiContext;
 using coral::settings_ui::DpiScale;
-constexpr int kWidth = 540;
-constexpr int kHeight = 470;
+constexpr int kWidth = 400;
+constexpr int kHeight = 280;
+constexpr int kMargin = 16;
+constexpr int kIconSize = 36;
+constexpr int kNotesTop = 80;
+constexpr int kNotesBottomInset = 104;
 
 std::uint32_t blend_color(std::uint32_t from, std::uint32_t to, float amount) {
     const auto channel = [&](int shift) {
@@ -53,12 +57,12 @@ void CoralUpdateWindow::rebuild_fonts() {
     };
     m_font = font(14, FW_NORMAL);
     section_font_ = font(14, FW_SEMIBOLD);
-    title_font_ = font(24, FW_SEMIBOLD);
+    title_font_ = font(19, FW_SEMIBOLD);
     caption_font_ = font(12, FW_NORMAL);
     surface_color_ = ToColorRef(skin.surface);
     surface_brush_ = CreateSolidBrush(surface_color_);
     logo_ = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_PINYIN),
-        IMAGE_ICON, scale.pixels(56), scale.pixels(56), 0));
+        IMAGE_ICON, scale.pixels(kIconSize), scale.pixels(kIconSize), 0));
     if (description_) SendMessageW(description_, WM_SETFONT, reinterpret_cast<WPARAM>(m_font), TRUE);
     for (const int id : {ID_BTN_OPEN, ID_BTN_CLOSE})
         SendDlgItemMessageW(m_hwnd, id, WM_SETFONT, reinterpret_cast<WPARAM>(section_font_), TRUE);
@@ -69,7 +73,7 @@ bool CoralUpdateWindow::create(const UpdateInfoLite& info, UpgradeMode mode) {
     if (m_hwnd) return false;
     m_info = info;
     m_mode = mode;
-    m_busy = failed_ = installer_started_ = false;
+    m_busy = failed_ = false;
     progress_ = 0;
     hovered_button_ = 0;
     status_ = info.packageAvailable ? L"下载并校验完成后，将自动启动安装程序。"
@@ -111,9 +115,13 @@ void CoralUpdateWindow::layout_controls() {
     const auto move = [&](HWND control, int x, int y, int width, int height) {
         MoveWindow(control, scale.pixels(x), scale.pixels(y), scale.pixels(width), scale.pixels(height), TRUE);
     };
-    move(description_, 40, 196, client.right - 80, (std::max)(40L, client.bottom - 352));
-    move(GetDlgItem(m_hwnd, ID_BTN_CLOSE), client.right - 280, client.bottom - 52, 108, 36);
-    move(GetDlgItem(m_hwnd, ID_BTN_OPEN), client.right - 160, client.bottom - 52, 136, 36);
+    constexpr int notes_text_top = kNotesTop + 30;
+    constexpr int notes_padding = 10;
+    constexpr int notes_text_left = kMargin + notes_padding;
+    move(description_, notes_text_left, notes_text_top, client.right - 2 * notes_text_left,
+        (std::max)(1L, client.bottom - kNotesBottomInset - notes_padding - notes_text_top));
+    move(GetDlgItem(m_hwnd, ID_BTN_CLOSE), client.right - 212, client.bottom - 44, 84, 32);
+    move(GetDlgItem(m_hwnd, ID_BTN_OPEN), client.right - 120, client.bottom - 44, 104, 32);
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
@@ -123,7 +131,7 @@ void CoralUpdateWindow::show(bool activate) {
     ShowWindow(m_hwnd, foreground ? SW_SHOWNORMAL : SW_SHOWNOACTIVATE);
     if (foreground) {
         SetForegroundWindow(m_hwnd);
-        SetFocus(GetDlgItem(m_hwnd, installer_started_ ? ID_BTN_CLOSE : ID_BTN_OPEN));
+        SetFocus(GetDlgItem(m_hwnd, m_busy ? ID_BTN_CLOSE : ID_BTN_OPEN));
     }
 }
 
@@ -140,7 +148,7 @@ void CoralUpdateWindow::set_busy(bool busy) {
     m_busy = busy;
     if (busy) { failed_ = false; progress_ = 0; }
     if (!m_hwnd) return;
-    EnableWindow(GetDlgItem(m_hwnd, ID_BTN_OPEN), !busy && !installer_started_);
+    EnableWindow(GetDlgItem(m_hwnd, ID_BTN_OPEN), !busy);
     SetDlgItemTextW(m_hwnd, ID_BTN_OPEN, busy ? L"正在更新…" : m_info.packageAvailable ? L"立即更新" : L"前往下载");
     SetDlgItemTextW(m_hwnd, ID_BTN_CLOSE, busy ? L"取消下载" : L"稍后");
     if (busy) SetTimer(m_hwnd, 1, 200, nullptr);
@@ -154,15 +162,8 @@ void CoralUpdateWindow::set_progress(std::uint32_t percent, const wchar_t* messa
     if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
-void CoralUpdateWindow::show_installer_started() {
-    set_busy(false);
-    installer_started_ = true;
-    status_ = L"安装程序已启动，请在安装窗口中继续。";
-    if (!m_hwnd) return;
-    EnableWindow(GetDlgItem(m_hwnd, ID_BTN_OPEN), FALSE);
-    SetDlgItemTextW(m_hwnd, ID_BTN_OPEN, L"已启动安装");
-    SetDlgItemTextW(m_hwnd, ID_BTN_CLOSE, L"关闭");
-    InvalidateRect(m_hwnd, nullptr, FALSE);
+void CoralUpdateWindow::close() {
+    if (m_hwnd) DestroyWindow(m_hwnd);
 }
 
 void CoralUpdateWindow::paint(HDC dc) {
@@ -175,28 +176,28 @@ void CoralUpdateWindow::paint(HDC dc) {
     Surface surface(canvas.pixels(), canvas.width(), canvas.height(), scale.factor());
     const auto& skin = SettingsWindow::skin();
     surface.fill(skin.window);
-    const RectF hero{24, 20, static_cast<float>(width - 24), 140};
+    const RectF hero{kMargin, 12, static_cast<float>(width - kMargin), 72};
     DrawShadow(surface, hero, 14, {1, 3, 0, skin.cardShadow}, 1);
     surface.shade(hero, [&](float x, float) {
         return blend_color(skin.heroFrom, skin.heroTo, (std::clamp)((x - hero.left) / (hero.right - hero.left), 0.0f, 1.0f));
     }, [&](float x, float y) { return Coverage(RoundRectDistance(x, y, hero, 14)); });
     StrokeRoundRect(surface, hero, 14, 1, skin.line);
-    const RectF notes{24, 156, static_cast<float>(width - 24), static_cast<float>(height - 140)};
+    const RectF notes{kMargin, kNotesTop, static_cast<float>(width - kMargin),
+        static_cast<float>(height - kNotesBottomInset)};
     FillRoundRect(surface, notes, 10, skin.surface);
     StrokeRoundRect(surface, notes, 10, 1, skin.line);
     // 软件表面完成后再绘制原生文字和图标，避免覆盖 ClearType 边缘。
-    if (logo_) DrawIconEx(canvas.dc(), scale.pixels(42), scale.pixels(52), logo_,
-        scale.pixels(56), scale.pixels(56), 0, nullptr, DI_NORMAL);
-    draw_text(canvas.dc(), L"CORAL拼音 · 软件更新", scale.pixels(RECT{116, 30, width - 42, 50}), caption_font_, skin.sub);
-    draw_text(canvas.dc(), L"发现新版本", scale.pixels(RECT{114, 52, width - 42, 86}), title_font_, skin.text);
-    draw_text(canvas.dc(), L"版本 " + utf8ToWstr(m_info.serverVersion), scale.pixels(RECT{116, 91, width - 42, 114}), m_font, skin.sub);
-    draw_text(canvas.dc(), L"更新内容", scale.pixels(RECT{40, 170, width - 40, 190}), section_font_, skin.sub);
-    draw_text(canvas.dc(), status_, scale.pixels(RECT{24, height - 122, width - (m_busy ? 80 : 24), height - 86}),
+    if (logo_) DrawIconEx(canvas.dc(), scale.pixels(28), scale.pixels(24), logo_,
+        scale.pixels(kIconSize), scale.pixels(kIconSize), 0, nullptr, DI_NORMAL);
+    draw_text(canvas.dc(), L"发现新版本", scale.pixels(RECT{76, 20, width - 28, 45}), title_font_, skin.text);
+    draw_text(canvas.dc(), L"版本 " + utf8ToWstr(m_info.serverVersion), scale.pixels(RECT{76, 45, width - 28, 64}), m_font, skin.sub);
+    draw_text(canvas.dc(), L"更新内容", scale.pixels(RECT{26, kNotesTop + 8, width - 26, kNotesTop + 26}), section_font_, skin.sub);
+    draw_text(canvas.dc(), status_, scale.pixels(RECT{kMargin, height - 96, width - (m_busy ? 64 : kMargin), height - 56}),
         caption_font_, failed_ ? skin.danger : skin.sub, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
     if (m_busy) {
-        draw_text(canvas.dc(), std::to_wstring(progress_) + L"%", scale.pixels(RECT{width - 76, height - 122, width - 24, height - 100}),
+        draw_text(canvas.dc(), std::to_wstring(progress_) + L"%", scale.pixels(RECT{width - 60, height - 96, width - kMargin, height - 78}),
             caption_font_, skin.sub, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-        const RectF track{24, static_cast<float>(height - 78), static_cast<float>(width - 24), static_cast<float>(height - 74)};
+        const RectF track{kMargin, static_cast<float>(height - 54), static_cast<float>(width - kMargin), static_cast<float>(height - 50)};
         FillRoundRect(surface, track, 2, skin.sliderTrack);
         if (progress_) FillRoundRect(surface, {track.left, track.top, track.left + (track.right - track.left) * progress_ / 100, track.bottom}, 2, skin.accent);
     }
@@ -334,7 +335,7 @@ LRESULT CALLBACK CoralUpdateWindow::wndProc(HWND hwnd, UINT msg, WPARAM wParam, 
     case WM_TIMER:
         if (wParam == 1 && self->m_busy && self->onTimer) self->onTimer();
         return 0;
-    case WM_CLOSE: DestroyWindow(hwnd); return 0;
+    case WM_CLOSE: self->close(); return 0;
     case WM_DESTROY: {
         self->m_hwnd = nullptr;
         self->description_ = nullptr;

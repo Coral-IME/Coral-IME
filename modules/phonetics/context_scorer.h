@@ -49,7 +49,11 @@ public:
     bool load_pair_bonus_model(const filesystem::path& model, const filesystem::path& lexicon,
         std::string& error);
     const coral::language_model::PairBonusModel* pair_bonus_model() const {
-        return pair_bonus_loaded_ && pair_bonus_.max_bonus() > 0 ? &pair_bonus_ : nullptr;
+        return pair_bonus_loaded_ && pair_bonus_ && pair_bonus_->max_bonus() > 0 ? pair_bonus_.get() : nullptr;
+    }
+    std::shared_ptr<const coral::language_model::PairBonusModel> shared_pair_bonus_model() const {
+        return pair_bonus_model() ? std::static_pointer_cast<const coral::language_model::PairBonusModel>(pair_bonus_)
+                                  : nullptr;
     }
     uint32_t pair_bonus_state(uint32_t phrase_id) const {
         const auto found = pair_bonus_states_.find(phrase_id);
@@ -89,7 +93,7 @@ private:
 	coral::storage::BigramMappedView gbin_view_;
     coral::language_model::SurfaceModel surface_model_;
     std::unordered_map<uint32_t, double> reading_log_priors_;
-    coral::language_model::PairBonusModel pair_bonus_;
+    std::shared_ptr<coral::language_model::PairBonusModel> pair_bonus_;
     std::unordered_map<uint32_t, uint32_t> pair_bonus_states_;
     bool pair_bonus_loaded_ = false;
 #if CORAL_ENABLE_CHARACTER_MODEL

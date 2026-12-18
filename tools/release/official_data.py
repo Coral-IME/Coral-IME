@@ -7,6 +7,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import stat
+import struct
 import sys
 import zipfile
 
@@ -22,6 +23,7 @@ MODEL_FILES = ('char_lm.dat', 'correction_pinyin_model.dat')
 CHARACTER_MODEL = 'models/character_model.coral'
 CANDIDATE_RANKER = 'models/candidate_ranker.coral'
 RANKING_PROFILE = 'models/ranking-profile.json'
+SENTENCE_MODEL = 'models/sentence_model.coral'
 REQUIRED = ({'source/' + name for name in SOURCE_FILES}
             | {'models/' + name for name in MODEL_FILES}
             | {'source/opencc/' + name for name in ('s2t.json', 'symbol_word.coral', 'emoji_word.coral')})
@@ -46,7 +48,7 @@ def safe_name(name, optimized=False):
     if (not name or '\\' in name or ':' in name or path.is_absolute()
             or path.as_posix() != name or any(part in ('.', '..') for part in path.parts)):
         raise ValueError('Invalid input archive path')
-    if name in (OPTIMIZED_REQUIRED if optimized else REQUIRED) or name == CHARACTER_MODEL or (optimized and name in (CANDIDATE_RANKER, RANKING_PROFILE)):
+    if name in (OPTIMIZED_REQUIRED if optimized else REQUIRED) or name == CHARACTER_MODEL or (optimized and name in (CANDIDATE_RANKER, RANKING_PROFILE, SENTENCE_MODEL)):
         return
     prefix = ('runtime', 'data', 'opencc') if optimized else ('source', 'opencc')
     if (len(path.parts) == len(prefix) + 1 and path.parts[:-1] == prefix
@@ -87,6 +89,13 @@ def validate_manifest(manifest):
             if entry != files['runtime/data/generallexicon/' + name]:
                 raise ValueError('Precompiled tables differ from file inventory')
     validate_ranking_records(manifest, files)
+    validate_sentence_record(manifest.get('sentence_model'), files)
+    if manifest.get('sentence_model'):
+        if (not optimized or not manifest.get('character_model')
+                or not manifest.get('candidate_ranker')):
+            raise ValueError('Sentence model requires locked character, ranking and table resources')
+        validate_sentence_context(manifest['sentence_model'], manifest['precompiled_tables'],
+                                  manifest['character_model'], manifest['candidate_ranker'])
     return files
 
 
@@ -138,6 +147,65 @@ def validate_character_record(record):
         raise ValueError('Invalid character model release record')
 
 
+def sentence_binding_hashes(tables, character, ranker, sentence_sha):
+    files = tables['files']
+    return {
+        'mainlexicon.coral': files['mainlexicon.coral']['sha256'],
+        'languagemodel.coral': files['languagemodel.coral']['sha256'],
+        'character_model.coral': character['sha256'],
+        'candidate_ranker.coral': ranker['sha256'],
+        'sentence_model.coral': sentence_sha,
+    }
+
+
+def validate_sentence_record(record, files=None):
+    if record is None:
+        if files is not None and SENTENCE_MODEL in files:
+            raise ValueError('Undeclared sentence model')
+        return
+    bindings = record.get('bindings') if isinstance(record, dict) else None
+    if (not isinstance(record, dict) or record.get('format') != 'CML7'
+            or type(record.get('size')) is not int or not 128 <= record['size'] <= 9040887
+            or not re.fullmatch(r'[0-9a-f]{64}', record.get('sha256', ''))
+            or record.get('beam') != 16 or record.get('neural_paths') != 4
+            or type(record.get('total_bytes')) is not int or not 0 < record['total_bytes'] <= 30000000
+            or not isinstance(bindings, dict)
+            or set(bindings) != {'mainlexicon.coral', 'languagemodel.coral', 'character_model.coral',
+                                 'candidate_ranker.coral', 'sentence_model.coral'}):
+        raise ValueError('Invalid sentence model release record')
+    if bindings['sentence_model.coral'] != record['sha256']:
+        raise ValueError('Sentence model binding differs from its checksum')
+    if files is not None:
+        if {key: record[key] for key in ('size', 'sha256')} != files.get(SENTENCE_MODEL):
+            raise ValueError('Sentence model differs from file inventory')
+        for name, path in {
+                'mainlexicon.coral': 'runtime/data/generallexicon/mainlexicon.coral',
+                'languagemodel.coral': 'runtime/data/generallexicon/languagemodel.coral',
+                'character_model.coral': CHARACTER_MODEL,
+                'candidate_ranker.coral': CANDIDATE_RANKER,
+                'sentence_model.coral': SENTENCE_MODEL}.items():
+            if bindings[name] != files[path]['sha256']:
+                raise ValueError('Sentence model bindings differ from input files')
+
+
+def validate_sentence_context(record, tables, character, ranker):
+    if record['bindings'] != sentence_binding_hashes(tables, character, ranker, record['sha256']):
+        raise ValueError('Sentence model bindings differ from selected resources')
+    total = (tables['files']['languagemodel.coral']['size'] + character['size'] +
+             ranker['size'] + record['size'])
+    if record['total_bytes'] != total:
+        raise ValueError('Sentence model size total differs from selected resources')
+
+
+def validate_sentence_file(path, record):
+    if path.stat().st_size != record['size']:
+        raise ValueError('Sentence model size differs from its record')
+    with path.open('rb') as stream:
+        magic, size = struct.unpack('<II', stream.read(8))
+    if magic != 0x374c4d43 or size != record['size']:
+        raise ValueError('Invalid sentence model header')
+
+
 def character_record(path):
     precision = 'int8' if inspect_model(path)[0] == 2 else 'float32'
     return {'path': CHARACTER_MODEL, 'size': Path(path).stat().st_size,
@@ -161,6 +229,13 @@ def load_lock(path):
     if optimized:
         validate_tables_record(lock.get('precompiled_tables'))
     validate_ranking_records(lock)
+    validate_sentence_record(lock.get('sentence_model'))
+    if lock.get('sentence_model'):
+        if (not optimized or not lock.get('character_model')
+                or not lock.get('candidate_ranker')):
+            raise ValueError('Sentence model requires locked character, ranking and table resources')
+        validate_sentence_context(lock['sentence_model'], lock['precompiled_tables'],
+                                  lock['character_model'], lock['candidate_ranker'])
     return lock
 
 
@@ -191,6 +266,24 @@ def pack(input_dir, output_dir, data_version, model_mode='explicit-reuse'):
             raise ValueError('Pair source differs from the selected compiled model')
     if (input_dir / CANDIDATE_RANKER).exists() or (input_dir / RANKING_PROFILE).exists():
         manifest.update(ranking_records(input_dir))
+    if (input_dir / SENTENCE_MODEL).is_file():
+        if not optimized or not manifest.get('candidate_ranker') or not manifest.get('character_model'):
+            raise ValueError('Sentence model requires optimized locked character and ranking inputs')
+        path = input_dir / SENTENCE_MODEL
+        record = {
+            'format': 'CML7',
+            'size': path.stat().st_size,
+            'sha256': files[SENTENCE_MODEL]['sha256'],
+            'bindings': sentence_binding_hashes(manifest['precompiled_tables'], manifest['character_model'],
+                                                manifest['candidate_ranker'], files[SENTENCE_MODEL]['sha256']),
+            'total_bytes': (manifest['precompiled_tables']['files']['languagemodel.coral']['size'] +
+                            manifest['character_model']['size'] + manifest['candidate_ranker']['size'] +
+                            files[SENTENCE_MODEL]['size']),
+            'beam': 16,
+            'neural_paths': 4,
+        }
+        validate_sentence_file(path, record)
+        manifest['sentence_model'] = record
     validate_manifest(manifest)
     output_dir.mkdir(parents=True, exist_ok=False)
     archive_path = output_dir / 'official-inputs.zip'
@@ -251,6 +344,10 @@ def unpack(repository_dir, lock_path, output_dir):
         raise ValueError('Extracted character model metadata mismatch')
     if lock.get('candidate_ranker') and ranking_records(output_dir) != {k: lock[k] for k in ('candidate_ranker', 'ranking_profile')}:
         raise ValueError('Extracted ranking model metadata mismatch')
+    if manifest.get('sentence_model') != lock.get('sentence_model'):
+        raise ValueError('Sentence model differs from its lock')
+    if lock.get('sentence_model'):
+        validate_sentence_file(output_dir / SENTENCE_MODEL, lock['sentence_model'])
     if lock['model_mode'] == PAIR_MODE:
         shutil.copyfile(manifest_path, output_dir / 'inputs-manifest.json')
     print('Official input checksums verified: ' + str(len(files)) + ' files, ' + lock['data_version'])
@@ -304,6 +401,15 @@ def stage_optimized(input_dir, lock_path, output_dir, config_dir, engine_version
         shutil.copyfile(input_dir / CANDIDATE_RANKER, output_dir / 'data/generallexicon/candidate_ranker.coral')
         subprocess.run([str(Path(ranker_probe).resolve()), str(output_dir / 'data/generallexicon/candidate_ranker.coral')],
                        input=(' '.join(['0'] * 32) + '\n').encode(), check=True)
+    sentence = lock.get('sentence_model')
+    if sentence:
+        if not ranking:
+            raise ValueError('Sentence model requires locked ranking inputs')
+        target = output_dir / 'data/generallexicon/sentence_model.coral'
+        shutil.copyfile(input_dir / SENTENCE_MODEL, target)
+        validate_sentence_file(target, sentence)
+        if digest(target) != sentence['sha256']:
+            raise ValueError('Sentence model changed during staging')
     general = output_dir / 'data/generallexicon'
     subprocess.run([str(Path(native_probe).resolve()), str(general / 'languagemodel.coral'),
                     str(general / 'mainlexicon.coral')], input=b'', check=True)
@@ -320,6 +426,8 @@ def stage_optimized(input_dir, lock_path, output_dir, config_dir, engine_version
     if ranking:
         record['candidate_ranker'] = {k: v for k, v in ranking['candidate_ranker'].items() if k != 'path'}
         record['ranking_profile'] = ranking['ranking_profile']
+    if sentence:
+        record['sentence_model'] = sentence
     (output_dir / 'build-record.json').write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
     runtime_manifest = {'format_version': 2, 'data_version': lock['data_version'], 'engine_version': engine_version,
                         'excluded_files': ['runtime-manifest.json'],

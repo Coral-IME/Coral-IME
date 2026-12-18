@@ -26,6 +26,7 @@ private:
     void begin_update();
     void poll_update();
     void launch_installer();
+    void launch_update_target(const wchar_t* target, const wchar_t* directory, const wchar_t* failure_message);
     void notify_manual_result(const wchar_t* message);
     std::unique_ptr<MetadataRequest> check_request_;
     std::shared_ptr<int> lifetime_ = std::make_shared<int>(0);
@@ -34,6 +35,6 @@ private:
     bool checking_ = false;
     std::optional<UpdateNotice> release_;
     std::unique_ptr<UpdateProcess> download_process_;
-    bool installer_started_ = false;
+    bool launch_in_progress_ = false;
 };
 }

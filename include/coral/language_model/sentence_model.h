@@ -23,10 +23,12 @@ struct SentencePath {
 };
 
 class SentenceModel;
+class PairBonusModel;
 
 // 只保留本次解析的普通词弧和基础候选。回放时核对完整快照，不借用解析器的内存。
 struct SentenceSearch {
     std::shared_ptr<const SentenceModel> model;
+    std::shared_ptr<const PairBonusModel> pair_bonus;
     std::string pinyin;
     int end = 0;
     std::vector<SentenceArc> graph;

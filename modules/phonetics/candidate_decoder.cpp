@@ -832,11 +832,14 @@ std::shared_ptr<coral::language_model::SentenceSearch> coral::phonetics::Candida
 
     auto request = std::make_shared<coral::language_model::SentenceSearch>();
     request->model = model;
+    request->pair_bonus = language_model_->shared_pair_bonus_model();
     request->pinyin.assign(input);
     request->end = lattice_->get_vertex_count() - 1;
     for (const auto& path : paths) {
-        if (!path.is_correction_supplement)
-            request->paths.push_back({path.sentence, double(path.probability) * (input.size() + 1), {}});
+        if (path.is_correction_supplement) continue;
+        const auto letters = std::accumulate(path.pinyin.begin(), path.pinyin.end(), size_t{0},
+            [](size_t total, const auto& syllable) { return total + syllable.size(); });
+        request->paths.push_back({path.sentence, double(path.probability) * (double(letters) + 1.0), {}});
     }
     const auto& arcs = lattice_->get_arc_array();
     if (arcs.size() != pair_bonus_arc_states_.size() || arcs.size() != terminal_arc_bonuses_.size()) return {};

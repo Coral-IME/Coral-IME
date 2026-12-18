@@ -196,7 +196,7 @@ bool coral::phonetics::ContextScorer::load_pair_bonus_model(const filesystem::pa
                 }
             }
         }
-        pair_bonus_ = std::move(candidate);
+        pair_bonus_ = std::make_shared<coral::language_model::PairBonusModel>(std::move(candidate));
         pair_bonus_states_ = std::move(states);
         pair_bonus_loaded_ = true;
         surface_model_.reset();
@@ -233,8 +233,8 @@ bool coral::phonetics::ContextScorer::load_g_bin_only(
             LOG_ERROR("Pair bonus model rejected: " + error);
             return false;
         }
-        LOG_INFO("Pair bonus model loaded: pairs=" + std::to_string(pair_bonus_.pair_count()) +
-            " max_bonus=" + std::to_string(pair_bonus_.max_bonus()));
+        LOG_INFO("Pair bonus model loaded: pairs=" + std::to_string(pair_bonus_->pair_count()) +
+            " max_bonus=" + std::to_string(pair_bonus_->max_bonus()));
         return true;
     }
     if (input && std::memcmp(magic, "CSLM0001", 8) == 0) {

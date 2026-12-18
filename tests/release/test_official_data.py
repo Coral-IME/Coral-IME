@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import struct
 import sys
 import tempfile
 import unittest
@@ -283,6 +284,42 @@ class OfficialDataTest(unittest.TestCase):
                          archive_sha256=DATA.digest(self.repository / 'official-inputs.zip'),
                          manifest_sha256=DATA.digest(self.repository / 'inputs-manifest.json'))
         self.write_lock()
+
+    def add_sentence(self):
+        path = self.inputs / DATA.SENTENCE_MODEL
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = bytearray(128)
+        payload[:8] = struct.pack('<II', 0x374c4d43, len(payload))
+        path.write_bytes(payload)
+        self.repository = self.root / 'sentence-repository'
+        DATA.pack(self.inputs, self.repository, 'sentence-v1', DATA.PAIR_MODE)
+        manifest = json.loads((self.repository / 'inputs-manifest.json').read_text(encoding='utf-8'))
+        self.lock = {key: value for key, value in manifest.items() if key != 'files'}
+        self.lock.update(repository='example/private-data', revision='b' * 40, archive='official-inputs.zip',
+                         archive_sha256=DATA.digest(self.repository / 'official-inputs.zip'),
+                         manifest_sha256=DATA.digest(self.repository / 'inputs-manifest.json'))
+        self.write_lock()
+
+    def test_sentence_model_is_locked_staged_and_checked(self):
+        self.prepare_optimized()
+        self.add_ranker()
+        self.add_sentence()
+        DATA.unpack(self.repository, self.lock_path, self.output)
+        config = self.root / 'config'
+        (config / 'doublepinyin').mkdir(parents=True)
+        (config / 'coralpinyinConfig.ini').write_text('[app]\nVersion=0.0.0.0\n[settingsconfig]\nsmartCandidates=true\n', encoding='utf-8')
+        runtime = self.root / 'runtime'
+        with patch('subprocess.run') as native:
+            DATA.stage_optimized(self.output, self.lock_path, runtime, config, 'a' * 40, '1.0.0.19', Path(sys.executable), Path(sys.executable))
+            self.assertEqual(native.call_count, 2)
+        target = runtime / 'data/generallexicon/sentence_model.coral'
+        self.assertEqual(target.read_bytes(), (self.inputs / DATA.SENTENCE_MODEL).read_bytes())
+        record = json.loads((runtime / 'build-record.json').read_text())
+        self.assertEqual(record['sentence_model'], self.lock['sentence_model'])
+        self.lock['sentence_model']['bindings']['languagemodel.coral'] = '0' * 64
+        self.write_lock()
+        with self.assertRaisesRegex(ValueError, 'bindings differ'):
+            DATA.load_lock(self.lock_path)
 
     def test_ranked_inputs_stage_pinned_models_and_require_native_probe(self):
         self.prepare_optimized()

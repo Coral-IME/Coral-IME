@@ -1,4 +1,5 @@
 #include "coral/language_model/sentence_model.h"
+#include "coral/language_model/pair_bonus_model.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -41,6 +42,7 @@ uint64_t fingerprint(uint64_t key) {
 struct Hypothesis {
     SentencePath path;
     uint64_t tail = 1;
+    uint32_t pair_state = 0;
     double prefix = 0, score = 0;
     Features features{};
 };
@@ -285,6 +287,8 @@ struct SentenceModel::Data {
         }
         std::vector<std::vector<Hypothesis>> rows(end + 1);
         rows[0].emplace_back();
+        if (request.pair_bonus)
+            rows[0].back().pair_state = request.pair_bonus->word_state("<s>");
         std::unordered_map<uint64_t, double> cache;
         auto advance = [&](uint64_t tail, uint32_t next) {
             auto [it, inserted] = cache.try_emplace((tail << 13) | next);
@@ -306,6 +310,9 @@ struct SentenceModel::Data {
                         return false;
                     auto path = prev;
                     path.path.base += arc->weight;
+                    if (request.pair_bonus)
+                        path.path.base += request.pair_bonus->bonus(prev.pair_state, arc->state);
+                    path.pair_state = arc->state;
                     if (!visit_text(arc->word, [&](uint32_t ch) {
                             auto id = symbol(ch);
                             path.prefix += advance(path.tail, id);
@@ -402,7 +409,7 @@ bool SentencePath::operator==(const SentencePath &other) const {
     return text == other.text && base == other.base && arcs == other.arcs;
 }
 bool SentenceSearch::matches(const SentenceSearch &other) const {
-    return end == other.end && model == other.model && pinyin == other.pinyin && paths == other.paths &&
-           graph == other.graph;
+    return end == other.end && model == other.model && pair_bonus == other.pair_bonus &&
+           pinyin == other.pinyin && paths == other.paths && graph == other.graph;
 }
 }

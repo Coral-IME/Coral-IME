@@ -16,7 +16,7 @@ public:
     void showFailure(const wchar_t* message);
     void set_busy(bool busy);
     void set_progress(std::uint32_t percent, const wchar_t* message);
-    void show_installer_started();
+    void close();
     bool is_alive() const { return m_hwnd != nullptr; }
     HWND hwnd() const { return m_hwnd; }
     std::function<void()> onUpdate;
@@ -47,7 +47,6 @@ private:
     std::uint32_t progress_ = 0;
     int hovered_button_ = 0;
     bool failed_ = false;
-    bool installer_started_ = false;
     bool m_busy = false;
     static constexpr int ID_BTN_OPEN = 0x2200;
     static constexpr int ID_BTN_CLOSE = 0x2202;

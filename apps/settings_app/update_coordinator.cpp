@@ -108,7 +108,6 @@ bool UpdateCoordinator::show_update_window() {
     info.serverVersion = format_release_version(release_->version);
     info.updateDesc = release_->description;
     info.packageAvailable = release_->package.has_value();
-    installer_started_ = false;
     if (!update_window_->create(info, upgrade_mode_)) {
         update_window_.reset();
         return false;
@@ -133,7 +132,7 @@ bool UpdateCoordinator::show_update_window() {
     return true;
 }
 void UpdateCoordinator::begin_update() {
-    if (!release_ || !update_window_ || download_process_ || installer_started_) return;
+    if (!release_ || !update_window_ || download_process_ || launch_in_progress_) return;
     if (!release_->package) { open_release_page(); return; }
     const auto& package = *release_->package;
     try {
@@ -172,7 +171,7 @@ void UpdateCoordinator::poll_update() {
     }
 }
 void UpdateCoordinator::launch_installer() {
-    if (!release_ || !release_->package || !update_window_ || installer_started_) return;
+    if (!release_ || !release_->package || !update_window_ || launch_in_progress_) return;
     const auto& package = *release_->package;
     const auto installed = read_running_package_version();
     if (!installed || !is_newer_version(package.version, *installed)) {
@@ -185,26 +184,25 @@ void UpdateCoordinator::launch_installer() {
         update_window_->showFailure(L"安装包校验失败，未启动安装。请重新下载。");
         return;
     }
-    // 系统启动过程可能重入窗口消息；调用前就锁定动作，防止重复启动。
-    installer_started_ = true;
     update_window_->set_busy(true);
     update_window_->set_progress(100, L"正在启动安装程序");
-    const auto owner = update_window_->hwnd();
-    const auto result = ShellExecuteW(owner, L"open", ready.c_str(), nullptr,
-        ready.parent_path().c_str(), SW_SHOWNORMAL);
-    if (reinterpret_cast<INT_PTR>(result) <= 32) installer_started_ = false;
-    if (!update_window_ || update_window_->hwnd() != owner) return;
-    if (reinterpret_cast<INT_PTR>(result) <= 32) {
-        update_window_->showFailure(L"未能启动安装程序，或系统授权已取消。可点击立即更新重试。");
-        return;
-    }
-    update_window_->show_installer_started();
+    launch_update_target(ready.c_str(), ready.parent_path().c_str(),
+        L"未能启动安装程序，或系统授权已取消。可点击重试更新。");
 }
 void UpdateCoordinator::open_release_page() {
     if (!release_ || !is_release_page_url(release_->release_url)) return;
     const auto url = utf8ToWstr(release_->release_url);
-    const auto result = ShellExecuteW(update_window_->hwnd(), L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-    if (reinterpret_cast<INT_PTR>(result) <= 32)
-        update_window_->showFailure(L"无法打开浏览器，请稍后重试。");
+    launch_update_target(url.c_str(), nullptr, L"无法打开浏览器，请稍后重试。");
+}
+void UpdateCoordinator::launch_update_target(const wchar_t* target, const wchar_t* directory,
+    const wchar_t* failure_message) {
+    const auto owner = update_window_->hwnd();
+    // 系统启动过程可能重入窗口消息；同一次操作只交给系统一次。
+    launch_in_progress_ = true;
+    const auto result = ShellExecuteW(owner, L"open", target, nullptr, directory, SW_SHOWNORMAL);
+    launch_in_progress_ = false;
+    if (!update_window_ || update_window_->hwnd() != owner) return;
+    if (reinterpret_cast<INT_PTR>(result) > 32) update_window_->close();
+    else update_window_->showFailure(failure_message);
 }
 }

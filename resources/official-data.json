@@ -1,6 +1,6 @@
 {
   "format_version": 2,
-  "data_version": "official-20261104.1",
+  "data_version": "official-20261104.1-sentence4",
   "model_mode": "independent-word-pair-bonus",
   "character_model": {
     "path": "models/character_model.coral",
@@ -51,9 +51,24 @@
       "rerank_threshold": 2
     }
   },
+  "sentence_model": {
+    "format": "CML7",
+    "size": 8993636,
+    "sha256": "06ed77b0b61f31a5819645e7e3db1f1b9c62d2d5687224d2cf405b81730f0c47",
+    "bindings": {
+      "mainlexicon.coral": "7e5608dea459a0cdac9a1948760b1e1ca2752198a79ca0de9008ec81927dbe97",
+      "languagemodel.coral": "fd263cc9fea95339382b166eff6040bfc2a6fb9b8c9ad18cf6cd3f8137c711f5",
+      "character_model.coral": "b202ab7a3fe603bad2ad4d46e85dc978e8234844b6809c288f276a4ff9ae7bab",
+      "candidate_ranker.coral": "01adfa6c86f45a38e486295144f3f917bcbf30d03c933d8ec07076493e684af5",
+      "sentence_model.coral": "06ed77b0b61f31a5819645e7e3db1f1b9c62d2d5687224d2cf405b81730f0c47"
+    },
+    "total_bytes": 29952749,
+    "beam": 16,
+    "neural_paths": 4
+  },
   "repository": "Coral-IME/Coral-IME-data",
-  "revision": "cf6cb2ca08aa27a54d75a2d150859644409835ee",
+  "revision": "99bf3373ad3c6bc1f38ef00841f9a462e7170cac",
   "archive": "official-inputs.zip",
-  "archive_sha256": "1f49bcd9a03fabe7c0f106dda338d714c4ea44d23f259deb332c8250fba7c1f2",
-  "manifest_sha256": "cd9a8933ea5e5fcb8f7a236e5905eed07ad2bed9344276e2de991adecd81e0ac"
+  "archive_sha256": "89795ff8c023c257fec2b102325c76c254ffdb1985bd396315625747258fbf82",
+  "manifest_sha256": "9fe5d535cd753cc05994c793a0ba89fbe69585b99cf6016990c6f6f17f5d5654"
 }

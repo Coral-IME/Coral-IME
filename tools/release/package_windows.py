@@ -182,8 +182,8 @@ def main():
         sentence_file = runtime / 'data/generallexicon/sentence_model.coral'
         if args.require_sentence_model or sentence_info or sentence_file.exists():
             from prepare_sentence_runtime import sentence_profile
-            if not sentence_info or not ranker_info or not tables_info or args.version != provenance['engine_version']:
-                raise ValueError('Sentence model requires matching version, precompiled tables and ranker')
+            if not sentence_info or not ranker_info or not tables_info:
+                raise ValueError('Sentence model requires precompiled tables and ranking model')
             if sentence_profile(sentence_file.parent) != sentence_info:
                 raise ValueError('Sentence model differs from runtime provenance')
             for name, item in tables_info['files'].items():

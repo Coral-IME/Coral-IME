@@ -68,6 +68,8 @@ def bundle(package_dir, output_dir, version, source_sha, repository, run_url,
             expected = {k: v for k, v in lock['candidate_ranker'].items() if k != 'path'}
             if manifest.get('candidate_ranker') != expected or manifest.get('ranking_profile') != lock['ranking_profile']:
                 raise ValueError('Package ranking models differ from the locked release models')
+        if lock.get('sentence_model') and manifest.get('sentence_model') != lock['sentence_model']:
+            raise ValueError('Package sentence model differs from the locked release model')
         runtime = manifest.get('runtime', {})
         if (runtime.get('engine_version') != source_sha
                 or runtime.get('data_version') != lock['data_version']
@@ -164,6 +166,9 @@ def bundle(package_dir, output_dir, version, source_sha, repository, run_url,
         if lock.get('candidate_ranker'):
             notes += '包含本地 LambdaRank 候选排序模型，结合词库、词对及字符模型评分优化整句排序，并允许展示多个组句候选。默认三字起，在前 8 条路径上重排；全部推理在本机完成。\n\n'
             notes += '字符模型、候选排序模型及正式资源的六项自动检查均已通过。\n\n'
+        if lock.get('sentence_model'):
+            model = lock['sentence_model']
+            notes += f"包含本地中句统计模型，{model['size']:,} 字节，SHA-256 `{model['sha256']}`。符合条件的无前文长句在异步阶段补搜，最多四条候选使用字符模型重排；统计资源缺失或校验失败时沿用原有流程。模型在阶段化和打包时核对与词库、词对、字符模型及候选排序模型的绑定。\n\n"
     if description.strip():
         notes = '本次更新：' + description.strip() + '\n\n' + notes
     notes += f'''程序版本：{version}

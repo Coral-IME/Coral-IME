@@ -449,13 +449,12 @@ void check_update_notice_window(const std::filesystem::path& output)
     GetWindowTextW(description, text, 128);
     require(std::wstring(text).find(L"\r\n") != std::wstring::npos, "Update notes lost line breaks");
     int opened = 0, closed = 0;
-    notice.onUpdate = [&] { ++opened; }; // 间谍动作：测试中不打开浏览器或安装程序。
+    notice.onUpdate = [&] { ++opened; notice.close(); }; // 模拟浏览器已成功启动。
     notice.onClosed = [&] { ++closed; };
-    SendMessageW(window, WM_COMMAND, MAKEWPARAM(0x2200, BN_CLICKED), reinterpret_cast<LPARAM>(button));
-    require(opened == 1 && IsWindow(window), "Download button did not invoke the release-page action");
     save_page(window, output / "update-notice.png");
-    SendMessageW(window, WM_CLOSE, 0, 0);
-    require(!notice.is_alive() && closed == 1, "Closing the notice did not release its window");
+    SendMessageW(window, WM_COMMAND, MAKEWPARAM(0x2200, BN_CLICKED), reinterpret_cast<LPARAM>(button));
+    require(opened == 1 && closed == 1 && !notice.is_alive() && !IsWindow(window),
+        "Successful release-page handoff did not close the notice");
     CoralUpdateWindow package_notice;
     info.packageAvailable = true;
     info.serverVersion = "1.0.0.3";
@@ -465,9 +464,14 @@ void check_update_notice_window(const std::filesystem::path& output)
     button = GetDlgItem(window, 0x2200);
     GetWindowTextW(button, text, 128);
     require(std::wstring(text) == L"立即更新", "Package action is missing");
+    RECT initial_client{};
+    GetClientRect(window, &initial_client);
+    const auto initial_size = DpiScale(GetDpiForWindow(window)).logical(initial_client);
+    require(initial_size.right == 400 && initial_size.bottom == 280, "Update notice is not compact");
+    RECT frame{};
     for (const UINT dpi : {96u, 120u, 144u, 192u}) {
         DpiScale scale(dpi);
-        RECT frame{0, 0, scale.pixels(540), scale.pixels(470)};
+        frame = {0, 0, scale.pixels(initial_size.right), scale.pixels(initial_size.bottom)};
         AdjustWindowRectExForDpi(&frame, static_cast<DWORD>(GetWindowLongPtrW(window, GWL_STYLE)), FALSE,
             static_cast<DWORD>(GetWindowLongPtrW(window, GWL_EXSTYLE)), dpi);
         SendMessageW(window, WM_DPICHANGED, MAKEWPARAM(dpi, dpi), reinterpret_cast<LPARAM>(&frame));
@@ -486,13 +490,15 @@ void check_update_notice_window(const std::filesystem::path& output)
         }
         save_page(window, output / ("update-ready-" + std::to_string(dpi) + ".png"));
     }
-    RECT frame{0, 0, 810, 705};
+    frame = {0, 0, DpiScale(144).pixels(initial_size.right), DpiScale(144).pixels(initial_size.bottom)};
     AdjustWindowRectExForDpi(&frame, static_cast<DWORD>(GetWindowLongPtrW(window, GWL_STYLE)), FALSE,
         static_cast<DWORD>(GetWindowLongPtrW(window, GWL_EXSTYLE)), 144);
     SendMessageW(window, WM_DPICHANGED, MAKEWPARAM(144, 144), reinterpret_cast<LPARAM>(&frame));
     opened = 0;
     int ticks = 0;
-    package_notice.onUpdate = [&] { ++opened; };
+    closed = 0;
+    package_notice.onClosed = [&] { ++closed; };
+    package_notice.onUpdate = [&] { ++opened; package_notice.close(); }; // 模拟安装程序已成功启动。
     package_notice.onTimer = [&] { ++ticks; };
     package_notice.set_busy(true);
     require(!IsWindowEnabled(button), "Downloading allows duplicate clicks");
@@ -505,13 +511,8 @@ void check_update_notice_window(const std::filesystem::path& output)
     save_page(window, output / "update-failure-144.png");
     require(IsWindowEnabled(button), "Failed download cannot be retried");
     SendMessageW(window, WM_COMMAND, MAKEWPARAM(0x2200, BN_CLICKED), 0);
-    require(opened == 1, "Retry action did not fire");
-    package_notice.show_installer_started();
-    require(!IsWindowEnabled(button), "Installer can be started twice");
-    SendMessageW(window, WM_COMMAND, MAKEWPARAM(0x2200, BN_CLICKED), 0);
-    require(opened == 1, "Disabled installer action can still be invoked");
-    save_page(window, output / "update-installed-144.png");
-    SendMessageW(window, WM_CLOSE, 0, 0);
+    require(opened == 1 && closed == 1 && !package_notice.is_alive() && !IsWindow(window),
+        "Successful installation handoff after retry did not close the notice");
     SettingsWindow::setSkin(SettingsSkin::dark());
     CoralUpdateWindow dark_notice;
     require(dark_notice.create(info, UpgradeMode::Manual), "Cannot create themed update window");
