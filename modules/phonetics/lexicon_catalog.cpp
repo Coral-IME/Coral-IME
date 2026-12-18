@@ -295,9 +295,10 @@ void coral::phonetics::LexiconCatalog::get_english_phrases(const std::string& or
 	// 在应用共享权重之后排序，而不是限制 trie 遍历。
 	english_lexicon_.get_phrases(originalInput, phrases, std::numeric_limits<int>::max());
 	for (auto& phrase : phrases) primary_lexicon_.find_english_word(phrase.phrase, phrase);
-	std::stable_sort(phrases.begin(), phrases.end(), [&](const coral::phonetics::LexiconPhrase& a, const coral::phonetics::LexiconPhrase& b) {
-		const bool aExact = hlp::toLower_Optimized(std::string(a.phrase)) == hlp::toLower_Optimized(originalInput);
-		const bool bExact = hlp::toLower_Optimized(std::string(b.phrase)) == hlp::toLower_Optimized(originalInput);
+    const auto lower = hlp::toLower_Optimized(originalInput);
+    std::stable_sort(phrases.begin(), phrases.end(), [&](const auto& a, const auto& b) {
+        const bool aExact = a.phrase_pinyin == lower;
+        const bool bExact = b.phrase_pinyin == lower;
 		return aExact != bExact ? aExact : a.phrase_weight > b.phrase_weight;
 	});
 	if (limit >= 0 && phrases.size() > static_cast<size_t>(limit)) phrases.resize(limit);

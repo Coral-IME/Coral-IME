@@ -337,12 +337,18 @@ void check_normal_input_priority(const std::filesystem::path& root) {
     }
     // 新增候选属性必须跨移动和对象池重用正确传递。
     coral::phonetics::CandidateResult candidate;
+    candidate.probability = -3.0f;
+    candidate.continuation_bonus = 1.0;
     candidate.is_correction_supplement = true;
     auto moved = std::move(candidate);
+    expect(moved.ordering_score() == -2.0 && moved.probability == -3.0f && candidate.continuation_bonus == 0.0,
+        "continuation moves without overwriting base probability");
     expect(moved.is_correction_supplement && !candidate.is_correction_supplement, "supplement source moves");
     candidate = std::move(moved);
+    expect(candidate.ordering_score() == -2.0 && moved.continuation_bonus == 0.0, "continuation move assignment");
     expect(candidate.is_correction_supplement && !moved.is_correction_supplement, "supplement source move assignment");
     candidate.reset();
+    expect(candidate.continuation_bonus == 0.0, "continuation bonus resets for pool reuse");
     expect(!candidate.is_correction_supplement, "supplement source resets for pool reuse");
     auto config = std::make_shared<coral::EngineConfig>();
     config->pinyin_correction = false;
@@ -442,6 +448,12 @@ int main() {
         coral::phonetics::support::ParseArenaScope arena;
         vector<coral::phonetics::CandidateResult> solutions;
         coral::phonetics::ParseTextSet seen;
+        pinyin.add_english_lexicon_results(solutions, "cicd", false, kMaxWeight, seen);
+        expect(!solutions.empty() && solutions.front().sentence == "ci/cd" &&
+            std::abs(solutions.front().probability * 5 - std::log(26.f * kInvMaxcount)) < 1e-5,
+            "exact lookup key incurs no completion penalty for punctuation in display text");
+        solutions.clear();
+        seen.clear();
         pinyin.add_english_lexicon_results(solutions, "pyth", false, kMaxWeight, seen);
         expect(!solutions.empty() && solutions.front().sentence == "Python" &&
             solutions.front().probability < 0.f, "completion independent of debug display");

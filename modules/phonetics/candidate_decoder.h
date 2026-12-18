@@ -95,6 +95,10 @@ private:
 
 	bool find_best_paths(vector<coral::phonetics::CandidateResult>& pathSolutions, int targetK, coral::phonetics::Score& shortestPathCost, bool requireEnglish = false, bool normal_only = false);
 #if CORAL_ENABLE_CHARACTER_MODEL
+    std::shared_ptr<coral::language_model::SentenceSearch> capture_sentence(
+        const vector<coral::phonetics::CandidateResult>& paths) const;
+    void apply_sentence(const coral::language_model::SentencePath& winner,
+        vector<coral::phonetics::CandidateResult>& paths) const;
     void rerank_character_paths(vector<coral::phonetics::CandidateResult>& paths) const;
 #endif
 	// Solution 的 sentence/pinyin/pinyinview 三个容器每轮解析都要重新 malloc，
@@ -106,7 +110,7 @@ private:
 	// 回溯路径上的弧并拼出句子文本。终态弹出里重复句子占比不低，先只付拼字符串的代价，
 	// 去重通过之后才由 buildPathSolution 构造 Solution 里那两个拼音向量
 	bool collect_path_sentence(int nodeIndex, coral::phonetics::ParseIntegers& pathArcs, std::string& sentence) const;
-	bool build_path_solution(int nodeIndex, const coral::phonetics::ParseIntegers& pathArcs, coral::phonetics::CandidateResult& solution) const;
+	bool build_path_solution(double base_score, const coral::phonetics::ParseIntegers& pathArcs, coral::phonetics::CandidateResult& solution) const;
 
 	const coral::phonetics::CandidateLattice* lattice_ = nullptr;
 	const coral::phonetics::ContextScorer* language_model_ = nullptr;

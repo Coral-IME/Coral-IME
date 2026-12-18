@@ -99,6 +99,7 @@ coral::phonetics::ContextScorer::~ContextScorer() = default;
 #if CORAL_ENABLE_CHARACTER_MODEL
 void coral::phonetics::ContextScorer::configure_character_model(const std::filesystem::path& default_path, bool enabled)
 {
+    sentence_model_.reset();
     character_model_.reset();
     character_weight_ = 0;
     candidate_ranker_ = {};
@@ -124,6 +125,10 @@ void coral::phonetics::ContextScorer::configure_character_model(const std::files
         LOG_ERROR("Character language model rejected: " + error);
     else LOG_INFO("Character language model enabled, weight=" + std::to_string(weight));
     if (!character_model_) return;
+    const auto sentence_file = model_path.parent_path() / "sentence_model.coral";
+    if (weight > 0 && std::filesystem::is_regular_file(sentence_file, ec)) {
+        sentence_model_ = std::make_shared<coral::language_model::SentenceModel>(sentence_file);
+    }
 #if defined(_WIN32)
     const wchar_t* ranker_path = _wgetenv(L"CORAL_CANDIDATE_RANKER");
 #else

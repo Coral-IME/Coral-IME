@@ -57,8 +57,10 @@ public:
     // 学习排序只重新分配原有排序位置，不改写词库或语言模型分数。
     double learned_order_score = std::numeric_limits<double>::quiet_NaN();
     int learned_order_tie = -1;
+    // 续接只改变展示顺序，保留词库原分和学习排序信息。
+    double continuation_bonus = 0.0;
     double ordering_score() const noexcept {
-        return std::isfinite(learned_order_score) ? learned_order_score : probability;
+        return (std::isfinite(learned_order_score) ? learned_order_score : probability) + continuation_bonus;
     }
 	coral::phonetics::PersonalLexiconIndex index{ -1 };
 	int is_fixed_candidate{ 0 };

@@ -3,6 +3,7 @@
 #include "lexicon_catalog.h"
 #include "coral/language_model/character_rerank.h"
 #include <functional>
+#include <fstream>
 #include <iostream>
 #include <random>
 #include <future>
@@ -163,6 +164,66 @@ double enumerate(const std::vector<Edge>& edges, int length, uint32_t condition,
 }
 }
 
+#if CORAL_ENABLE_CHARACTER_MODEL
+// 手工构造合法的空统计表，令词弧基础分决定胜者，不依赖私有词库或训练数据。
+static bool check_sentence_search(const std::filesystem::path& directory,
+    const std::shared_ptr<const coral::language_model::CharacterModel>& neural)
+{
+    using namespace coral::language_model;
+    const auto file = directory / "sentence-fixture.coral";
+    constexpr uint32_t size = 524320;
+    std::vector<uint8_t> bytes(size);
+    auto put = [&](size_t offset, uint32_t value) {
+        for (size_t i = 0; i < 4; ++i) bytes[offset + i] = static_cast<uint8_t>(value >> (i * 8));
+    };
+    auto save = [&] {
+        uint32_t hash = 2166136261u;
+        for (size_t i = 12; i < size; ++i) hash = (hash ^ bytes[i]) * 16777619u;
+        put(8, hash);
+        std::ofstream output(file, std::ios::binary);
+        output.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        output.close();
+        return bool(output);
+    };
+    put(0, 0x374c4d43);
+    put(4, size);
+    put(12, 1);
+    for (size_t i = 163856; i < size; i += 4) put(i, size);
+    if (!save()) return false;
+    SentenceSearch request;
+    request.pinyin = "zaizaizaizai";
+    request.end = 2;
+    request.graph = {{7, 0, 1, 0, -1, "再在"}, {9, 1, 2, 0, -1, "在在"}};
+    request.paths = {{"在在在在", -500, {}}};
+    {
+        request.model = std::make_shared<SentenceModel>(file);
+        if (!request.model->rerank(request, *neural, {}) || request.winner.text != "再在在在" ||
+            request.winner.arcs != std::vector<int>({7, 9})) return false;
+        CharacterRerankInput item;
+        item.model = neural;
+        item.sentence = std::make_shared<SentenceSearch>(request);
+        item.texts = {"在在在在", "再在在在"};
+        const CharacterRerankBatch batch{item};
+        for (bool changed : {false, true}) {
+            auto replay_input = std::make_shared<SentenceSearch>(request);
+            if (changed) replay_input->graph[0].weight -= 1;
+            CharacterRerankScope replay(batch);
+            std::vector<double> scores;
+            CharacterRerankScope::score(neural, "", {"在在在在", "再在在在"}, scores, replay_input);
+            if (replay.replayed_all() == changed || replay_input->winner.text.empty() != changed) return false;
+        }
+        if (request.model->rerank(request, *neural, [] { return true; }) || !request.winner.text.empty())
+            return false;
+        request.model.reset();
+    }
+    // 保持校验和正确，但末段越界，必须拒绝。
+    put(size - 4, size + 3);
+    if (!save() || SentenceModel(file).rerank(request, *neural, {})) return false;
+    std::filesystem::remove(file);
+    return !SentenceModel(file).rerank(request, *neural, {});
+}
+#endif
+
 int main(int argc, char** argv) {
     try { check_terminal_bonus(); } catch (const std::exception& e) { std::cerr<<e.what(); return 58; }
     if (argc == 5 && std::string(argv[4]) == "reading-priors") {
@@ -233,6 +294,9 @@ int main(int argc, char** argv) {
         decode(alternatives,2,kInvalidPhraseId,1.f,model,&first);
         if (first != "在在") return 9;
         if (!model.load_character_model(argv[3],1,error)) return 10;
+        if (!check_sentence_search(std::filesystem::path(argv[3]).parent_path(), model.shared_character_model())) {
+            std::cerr << "Sentence search, replay or resource rejection failed"; return 49;
+        }
         // 四字词库直出必须压过模型更偏好的同音词及可用的多弧组合路径。
         decode({{0,4,17,-2.f},{0,4,18,-2.1f},{0,1,13,-.01f},
                 {1,2,12,-.01f},{2,3,12,-.01f},{3,4,12,-.01f}},

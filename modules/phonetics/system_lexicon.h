@@ -75,7 +75,8 @@ public:
 	// key（全拼，如 "chong'qing"）下是否收录 word，命中时带出权重
 	bool find_phrase(std::string_view key, std::string_view word, float& weight) const;
 	uint32_t find_context_id(std::string_view context) const;
-    void collect_continuations(std::string_view context, std::string_view pinyin,
+    // 返回实际命中的上下文后缀的对数权重，未独立收录时返回 kLogInfiniteSimal。
+    float collect_continuations(std::string_view context, std::string_view pinyin,
         std::vector<coral::phonetics::LexiconPhrase>& phrases) const;
     bool find_english_word(std::string_view word, coral::phonetics::LexiconPhrase& info) const;
 

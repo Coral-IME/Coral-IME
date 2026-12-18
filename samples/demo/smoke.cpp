@@ -32,6 +32,8 @@ int main(int argc,char** argv) {
     const bool initialized=coral::runtime::start_runtime(user.string().c_str(),true);
     check(initialized,"existing engine initializes from demo formats");
     if(initialized) {
+        // 先读取初始配置代次，避免首次查询的配置刷新覆盖测试指定的纠错开关。
+        coral::runtime::refresh_runtime_settings();
         int fuzzy[19]{};
         coral::runtime::apply_runtime_settings(true,true,false,false,false,false,25,0,fuzzy,19);
         check(has("nihao",u8"你好"),"ordinary pinyin");
@@ -92,6 +94,33 @@ int main(int argc,char** argv) {
             check(parse("shijie", u8"你好") == baseline, "disabled prediction ignores explicit condition");
             coral::runtime::apply_runtime_settings(true,true,false,false,false,false,25,0,fuzzy,19,true);
             check(parse("shijie", u8"你好") == predicted, "reenabled prediction reaches engine");
+            // 故意把英文补全设得很强，验证只有连续中文中的全小写全拼获得额外保护。
+            const auto ordinary = parse("you");
+            const auto same = parse("you", u8"你好");
+            const auto weak = parse("you", u8"中国");
+            const auto strong = parse("you", u8"自驾");
+            check(!ordinary.empty() && ordinary.front() == "youth", "ordinary completion keeps its score");
+            check(!same.empty() && same.front() == u8"有" && std::count(same.begin(), same.end(), u8"有") == 1,
+                "weak continuation cannot demote or duplicate the ordinary candidate");
+            check(std::find(same.begin(), same.end(), "you") != same.end() &&
+                std::find(same.begin(), same.end(), "youth") != same.end(), "English exact and completion remain available");
+            check(!weak.empty() && weak.front() == u8"有", "rare continuation cannot displace common Chinese");
+            check(!strong.empty() && strong.front() == u8"游", "strong continuation can win");
+            // 同音候选相差 1250 倍与 10000 倍，分别落在对数增益上限两侧。
+            const auto mail = parse("you", u8"不包");
+            check(!mail.empty() && mail.front() == u8"邮", "strong evidence can promote a less common character");
+            const auto capped = parse("you", u8"中国加");
+            check(!capped.empty() && capped.front() == u8"有" &&
+                std::count(capped.begin(), capped.end(), u8"油") == 1, "bounded gain for a missing standalone prefix");
+            check(parse("you", u8"驾") == same, "one-character context does not trigger dictionary continuation");
+            const auto exact = parse("youth", u8"你好");
+            check(!exact.empty() && exact.front() == "youth", "exact English survives Chinese context");
+            check(parse("You", u8"你好") == parse("You"), "explicit capitalization keeps completion ranking");
+            const auto sleep = parse("shuijiao");
+            const auto dumplings = parse("shuijiao", u8"猪肉");
+            check(!sleep.empty() && sleep.front() == u8"睡觉" && !dumplings.empty() && dumplings.front() == u8"水饺",
+                "strong multi-syllable continuation changes the first choice");
+            check(parse("you") == ordinary, "clearing context restores ordinary English ranking");
             check(parse("s", u8"你好") == parse("s"), "single initial keeps ordinary ranking");
         }
         {

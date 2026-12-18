@@ -39,6 +39,27 @@ using std::unordered_set;
 using std::regex;
 using std::regex_match;
 
+    // 按汉字拆分，拒绝英文、符号和无效 UTF-8。
+    inline bool han_cells(std::string_view text, std::vector<std::string_view>& cells) {
+        cells.clear();
+        for (size_t at = 0; at < text.size();) {
+            const auto lead = static_cast<unsigned char>(text[at]);
+            const size_t size = lead >= 0xf0 && lead <= 0xf4 ? 4 : lead >= 0xe0 && lead <= 0xef ? 3 : 0;
+            if (!size || at + size > text.size()) return false;
+            unsigned value = lead & (size == 4 ? 7 : 15);
+            for (size_t i = 1; i < size; ++i) {
+                const auto next = static_cast<unsigned char>(text[at + i]);
+                if ((next & 0xc0) != 0x80) return false;
+                value = (value << 6) | (next & 63);
+            }
+            if (size == 4 && value < 0x10000) return false;
+            if (!((value >= 0x3400 && value <= 0x4dbf) || (value >= 0x4e00 && value <= 0x9fff) ||
+                (value >= 0xf900 && value <= 0xfaff) || (value >= 0x20000 && value <= 0x323af))) return false;
+            cells.push_back(text.substr(at, size)); at += size;
+        }
+        return !cells.empty();
+    }
+
 	// 检测程序是否在沙箱环境中运行
 #if defined(_WIN32) || defined(_MSC_VER)
 	inline bool checkIsRunningInAppContainer()

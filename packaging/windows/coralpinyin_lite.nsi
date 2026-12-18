@@ -823,6 +823,11 @@ Function CopyDataFiles
   ; 显式选择的字符神经模型由运行包清单校验后收集。
   File "${PACKAGE_DIR}\data\generallexicon\character_model.coral"
 !endif
+!ifdef CORAL_PACKAGE_SENTENCE_MODEL
+  File "${PACKAGE_DIR}\data\generallexicon\sentence_model.coral"
+!else
+  Delete "$OUTDIR\sentence_model.coral"
+!endif
 !ifdef CORAL_PACKAGE_CANDIDATE_RANKER
   ; 同目录配套排序器由引擎自动加载；安装无排序器的包时清除旧文件。
   File "${PACKAGE_DIR}\data\generallexicon\candidate_ranker.coral"

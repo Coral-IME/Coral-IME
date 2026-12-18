@@ -296,28 +296,8 @@ bool coral::phonetics::SyllableParser::get_parsed_result(PinyinParseContext& con
 			}
 		}
 
-        if (!cached_condition_.empty()) {
-            std::vector<coral::phonetics::LexiconPhrase> predicted;
-            lexicon_manager_.get_primary_lexicon().collect_continuations(cached_condition_, context.pinyin, predicted);
-            std::stable_sort(predicted.begin(), predicted.end(), [](const auto& a, const auto& b) {
-                return a.phrase_weight > b.phrase_weight;
-            });
-            // 从完整词条中取出的剩余部分可独立上屏；已输入的前缀绝不重复输出。
-            for (auto it = predicted.rbegin(); it != predicted.rend(); ++it) {
-                context.sents.erase(std::remove_if(context.sents.begin(), context.sents.end(), [&](const auto& item) {
-                    return item.sentence == it->phrase;
-                }), context.sents.end());
-                coral::phonetics::CandidateResult candidate;
-                candidate.sentence = std::string(it->phrase);
-                candidate.pinyin = coral::phonetics::syntax::split_pinyin_string(std::string(it->phrase_pinyin));
-                candidate.pinyinview.assign(candidate.pinyin.begin(), candidate.pinyin.end());
-                candidate.word_size = static_cast<int>(candidate.pinyin.size());
-                candidate.probability = it->phrase_weight;
-                candidate.set_probability_with_weight(1.0f / (1.0f + static_cast<float>(context.pinyin.size())));
-                outputSentences.insert(candidate.sentence);
-                context.sents.insert(context.sents.begin(), std::move(candidate));
-            }
-        }
+        if (!cached_condition_.empty())
+            merge_continuations(context, outputSentences);
 		if (success)
 			parse_post_middleware(context.sents, outputSentences, context.pinyin, context.mainType);
 	}
@@ -333,6 +313,58 @@ bool coral::phonetics::SyllableParser::get_parsed_result(PinyinParseContext& con
 	}
 	export_graph_dot_file(context);	// 在 Demo 模式下导出图的可视化文件
 	return !context.sents.empty();
+}
+
+void coral::phonetics::SyllableParser::merge_continuations(
+    PinyinParseContext& context, ParseTextSet& output_sentences)
+{
+    auto& primary = lexicon_manager_.get_primary_lexicon();
+    std::vector<LexiconPhrase> predicted;
+    const float prefix_weight = primary.collect_continuations(cached_condition_, context.pinyin, predicted);
+    if (predicted.empty()) return;
+
+    // 用整词和前缀的词频比估计续接概率。低频或未独立收录的前缀采用保守的分母下界。
+    constexpr float kMinPrefixCount = 2048.0f;
+    constexpr double kPriorCount = 2.0;
+    constexpr double kMaxContinuationBonus = 8.0;
+    const double prefix = std::max(prefix_weight, std::log(kMinPrefixCount * kInvMaxcount));
+    std::string input = context.pinyin;
+    input.erase(std::remove(input.begin(), input.end(), '\''), input.end());
+    const double length = 1.0 + input.size();
+    bool changed = false;
+    for (const auto& phrase : predicted) {
+        auto found = std::find_if(context.sents.begin(), context.sents.end(), [&](const auto& item) {
+            return item.sentence == phrase.phrase;
+        });
+        if (found == context.sents.end()) {
+            // 首解预算外的词也可能命中续接，只有缺少独立词条时才用整词分兜底。
+            float weight = phrase.phrase_weight;
+            primary.find_phrase(phrase.phrase_pinyin, phrase.phrase, weight);
+            CandidateResult candidate;
+            candidate.sentence = std::string(phrase.phrase);
+            candidate.pinyin = syntax::split_pinyin_string(phrase.phrase_pinyin);
+            candidate.pinyinview.assign(candidate.pinyin.begin(), candidate.pinyin.end());
+            candidate.word_size = static_cast<int>(candidate.pinyin.size());
+            candidate.probability = static_cast<Score>(weight / length);
+            output_sentences.insert(candidate.sentence);
+            context.sents.push_back(std::move(candidate));
+            found = std::prev(context.sents.end());
+            changed = true;
+        }
+        // 只奖励完整覆盖的正常读音。同一候选的不同读法只取最大增益，不能叠加。
+        if (found->is_corrected || !is_pinyin_full_match(*found, input)) continue;
+        const double conditional = std::min(0.0, phrase.phrase_weight - prefix);
+        // 整词只出现一两次时，词频比很不稳定，向原有得分收缩。
+        const double count = std::exp(static_cast<double>(phrase.phrase_weight)) / kInvMaxcount;
+        const double gain = count / (count + kPriorCount) * (conditional - found->probability * length);
+        const double bonus = std::clamp(gain, 0.0, kMaxContinuationBonus) / length;
+        if (bonus > found->continuation_bonus) {
+            found->continuation_bonus = bonus;
+            changed = true;
+        }
+    }
+    if (changed)
+        std::stable_sort(context.sents.begin(), context.sents.end(), CandidateDecoder::comp);
 }
 
 void coral::phonetics::SyllableParser::export_graph_dot_file(const PinyinParseContext& context) const
@@ -1234,7 +1266,7 @@ void coral::phonetics::SyllableParser::clear_pinyin_model_cache()
 	tail_exhausted_ = false;
 }
 
-void coral::phonetics::SyllableParser::add_english_lexicon_results(vector<coral::phonetics::CandidateResult>& sentsCache, const string& originalInput, bool /*sentHitDict*/, coral::phonetics::Score /*shortestPathCost*/, coral::phonetics::ParseTextSet& outputSentences)
+void coral::phonetics::SyllableParser::add_english_lexicon_results(vector<coral::phonetics::CandidateResult>& sentsCache, const string& originalInput, bool fullPinyinHit, coral::phonetics::Score /*shortestPathCost*/, coral::phonetics::ParseTextSet& outputSentences)
 {
 	// 精确英文词条已参与格架。词补全消耗已输入的前缀，
 	// 使用同样的长度归一化一元评分，并对未输入的字母显式罚分；
@@ -1244,6 +1276,19 @@ void coral::phonetics::SyllableParser::add_english_lexicon_results(vector<coral:
 	const auto lower = hlp::toLower_Optimized(originalInput);
 	const bool hasUpper = std::any_of(originalInput.begin(), originalInput.end(),
 		[](unsigned char ch) { return ch >= 'A' && ch <= 'Z'; });
+    // 高分中文候选可能已被续接移到第二位，不能只看队首。
+    bool prefer_chinese = false;
+    if (!cached_condition_.empty() && fullPinyinHit && !phrases.empty() &&
+        std::all_of(originalInput.begin(), originalInput.end(), [](char c) { return c >= 'a' && c <= 'z'; })) {
+        constexpr float kCommonWordCount = 1000.0f;
+        const double threshold = std::log(kCommonWordCount * kInvMaxcount) / (1.0 + originalInput.size());
+        std::vector<std::string_view> cells;
+        prefer_chinese = syntax::han_cells(cached_condition_, cells) &&
+            std::any_of(sentsCache.begin(), sentsCache.end(), [&](const auto& item) {
+                return !item.is_corrected && item.probability >= threshold &&
+                    is_pinyin_full_match(item, originalInput) && syntax::han_cells(item.sentence, cells);
+            });
+    }
 	for (const auto& phrase : phrases) {
 		coral::phonetics::CandidateResult solution;
 		solution.sentence = std::string(phrase.phrase);
@@ -1252,10 +1297,11 @@ void coral::phonetics::SyllableParser::add_english_lexicon_results(vector<coral:
 		solution.pinyin.emplace_back(originalInput);
 		solution.word_size = static_cast<int>(originalInput.size());
 		solution.phrase_id = phrase.id;
-		const bool exact = hlp::toLower_Optimized(std::string(phrase.phrase)) == lower;
-		const size_t missing = phrase.phrase.size() > originalInput.size()
-			? phrase.phrase.size() - originalInput.size() : 0;
-		solution.probability = phrase.phrase_weight - (exact ? 0.0f : 2.0f + 0.3f * missing);
+        // 按英文查找键判断是否已经输完，显示名可能额外包含斜杠等符号。
+        const auto& key = phrase.phrase_pinyin;
+        const size_t missing = key.size() > lower.size() ? key.size() - lower.size() : 0;
+        const float completion_penalty = (prefer_chinese ? 4.0f : 2.0f) + 0.3f * missing;
+        solution.probability = phrase.phrase_weight - (key == lower ? 0.0f : completion_penalty);
 		solution.set_probability_with_weight(1.0f / (1.0f + static_cast<float>(originalInput.size())));
 		solution.transform_flags = solution.transform_flags | MiddlewareType::NoStoreUserLexicon;
 		const auto where = std::find_if(sentsCache.begin(), sentsCache.end(),
@@ -1517,6 +1563,7 @@ void coral::phonetics::SyllableParser::parse_post_middleware(
 				s.pinyin = it->pinyin;
 				s.pinyinview = it->pinyinview;
 				s.probability = it->probability;
+                s.continuation_bonus = it->continuation_bonus;
 				s.sentence = middleware->commit_text(pystring, postStr);
 				if (s.sentence != postStr)
 					s.display_sentence = postStr;

@@ -5,6 +5,7 @@
 #include "system_lexicon.h"
 #include "latin_identity.h"
 #include "syllable_lattice.h"
+#include "syllable_helpers.h"
 #include "support/parse_metrics.hpp"
 #include <sstream>
 #include <fstream>
@@ -446,10 +447,11 @@ uint32_t coral::phonetics::SystemLexicon::find_context_id(std::string_view conte
     return kInvalidPhraseId;
 }
 
-void coral::phonetics::SystemLexicon::collect_continuations(std::string_view context,
+float coral::phonetics::SystemLexicon::collect_continuations(std::string_view context,
     std::string_view pinyin, std::vector<coral::phonetics::LexiconPhrase>& phrases) const
 {
-    if (pinyin.size() < 2) return;
+    if (pinyin.size() < 2) return kLogInfiniteSimal;
+    std::vector<std::string_view> cells;
     const auto* entries = primary_bin_.entries();
     const auto begin = context.size() > 48 ? context.size() - 48 : 0;
     std::string input(pinyin);
@@ -459,16 +461,20 @@ void coral::phonetics::SystemLexicon::collect_continuations(std::string_view con
         const auto prefix = context.substr(start);
         auto found = std::lower_bound(text_index_.begin(), text_index_.end(), prefix,
             [&](uint32_t index, std::string_view text) { return primary_bin_.entry_word(entries[index]) < text; });
-        // 只有至少两个汉字的上下文才尝试词库续接；搜索与返回数量都有上限。
+        // 前缀本身排在所有扩展词之前，顺手取最高词频，无需另查词库。
         if (prefix.size() < 6) break;
+        if (!syntax::han_cells(prefix, cells) || cells.size() < 2) continue;
+        const auto chars = cells.size();
+        float prefix_weight = kLogInfiniteSimal;
         std::size_t scanned = 0;
         for (; found != text_index_.end() && scanned < 2048; ++found, ++scanned) {
             const auto& entry = entries[*found];
             const auto word = primary_bin_.entry_word(entry);
             if (word.substr(0, prefix.size()) != prefix) break;
-            if (word.size() <= prefix.size()) continue;
-            std::size_t chars = 0;
-            for (unsigned char c : prefix) if ((c & 0xC0) != 0x80) ++chars;
+            if (word.size() == prefix.size()) {
+                prefix_weight = std::max(prefix_weight, entry.weight);
+                continue;
+            }
             auto full_pinyin = primary_bin_.entry_pinyin(entry);
             std::size_t pos = 0;
             for (std::size_t i = 0; i < chars && pos != std::string_view::npos; ++i) {
@@ -479,13 +485,14 @@ void coral::phonetics::SystemLexicon::collect_continuations(std::string_view con
             const auto remaining = full_pinyin.substr(pos);
             std::string letters(remaining);
             letters.erase(std::remove(letters.begin(), letters.end(), '\''), letters.end());
-            if (letters != input) continue;
+            if (letters != input || !syntax::han_cells(word.substr(prefix.size()), cells)) continue;
             phrases.emplace_back(word.substr(prefix.size()), remaining, entry.weight,
                 kInvalidPhraseId, entry.backprob, false, false, false, false);
-            if (phrases.size() >= 32) return;
+            if (phrases.size() >= 32) break;
         }
-        if (!phrases.empty()) return;
+        if (!phrases.empty()) return prefix_weight;
     }
+    return kLogInfiniteSimal;
 }
 
 bool coral::phonetics::SystemLexicon::find_english_word(std::string_view word, coral::phonetics::LexiconPhrase& info) const

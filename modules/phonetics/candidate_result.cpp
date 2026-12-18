@@ -15,6 +15,7 @@ coral::phonetics::CandidateResult::CandidateResult(coral::phonetics::CandidateRe
     ranking_path(other.ranking_path),
     learned_order_score(other.learned_order_score),
     learned_order_tie(other.learned_order_tie),
+    continuation_bonus(other.continuation_bonus),
 	index(other.index),
 	is_fixed_candidate(other.is_fixed_candidate),
 	is_corrected(other.is_corrected),
@@ -28,6 +29,7 @@ coral::phonetics::CandidateResult::CandidateResult(coral::phonetics::CandidateRe
     other.ranking_path = {};
     other.learned_order_score = std::numeric_limits<double>::quiet_NaN();
     other.learned_order_tie = -1;
+    other.continuation_bonus = 0.0;
 	other.index = -1;
     other.is_correction_supplement = false;
 	other.is_additional_mixed = false;
@@ -41,6 +43,7 @@ void coral::phonetics::CandidateResult::reset()
     ranking_path = {};
     learned_order_score = std::numeric_limits<double>::quiet_NaN();
     learned_order_tie = -1;
+    continuation_bonus = 0.0;
 	word_size = 0;
 	pinyin.clear();
 	pinyinview.clear();
@@ -73,6 +76,7 @@ coral::phonetics::CandidateResult& coral::phonetics::CandidateResult::CandidateR
         ranking_path = other.ranking_path;
         learned_order_score = other.learned_order_score;
         learned_order_tie = other.learned_order_tie;
+        continuation_bonus = other.continuation_bonus;
 		index = other.index;
 		is_fixed_candidate = other.is_fixed_candidate;
 		is_corrected = other.is_corrected;
@@ -87,6 +91,7 @@ coral::phonetics::CandidateResult& coral::phonetics::CandidateResult::CandidateR
         other.ranking_path = {};
         other.learned_order_score = std::numeric_limits<double>::quiet_NaN();
         other.learned_order_tie = -1;
+        other.continuation_bonus = 0.0;
 		other.index = -1;
 		other.is_fixed_candidate = 0;
 		other.is_corrected = false;

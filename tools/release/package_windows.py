@@ -132,6 +132,7 @@ def main():
     parser.add_argument('--makensis',type=Path,help='Optional explicit compiler; omitted means staging only')
     parser.add_argument('--sign-mode',choices=['None','LocalTest','Store','Artifact'],default='None')
     parser.add_argument('--require-character-model',action='store_true',help='Reject packages missing recorded CCHLM001 weights')
+    parser.add_argument('--require-sentence-model', action='store_true')
     parser.add_argument('--require-candidate-ranker',action='store_true',help='Reject packages missing the recorded CRNK0001 ranker')
     parser.add_argument('--precompiled-tables-dir',type=Path,help='Explicit mainlexicon.coral and CBGN0001/CSLM0001 model; deploy without legacy CSV rebuilding')
     parser.add_argument('--precompiled-tables-storage',choices=['compact','direct'],default='compact',help='Compact lossless installer reconstruction (default), or direct tables for diagnostics')
@@ -177,6 +178,17 @@ def main():
         character_info=package_character_model(runtime,provenance,args.require_character_model)
         ranker_info=package_candidate_ranker(runtime,provenance,args.require_candidate_ranker)
         if ranker_info:verify_ranking_build(args.build_dir,provenance)
+        sentence_info = provenance.get('sentence_model')
+        sentence_file = runtime / 'data/generallexicon/sentence_model.coral'
+        if args.require_sentence_model or sentence_info or sentence_file.exists():
+            from prepare_sentence_runtime import sentence_profile
+            if not sentence_info or not ranker_info or not tables_info or args.version != provenance['engine_version']:
+                raise ValueError('Sentence model requires matching version, precompiled tables and ranker')
+            if sentence_profile(sentence_file.parent) != sentence_info:
+                raise ValueError('Sentence model differs from runtime provenance')
+            for name, item in tables_info['files'].items():
+                if item['sha256'] != sentence_info['bindings'][name]:
+                    raise ValueError('Sentence model and installer tables differ')
         if args.makensis and not args.makensis.is_file():raise ValueError('NSIS compiler missing')
         root=output_path(args.output_dir,[args.build_dir,runtime,args.x86_tsf]+([args.precompiled_tables_dir] if tables_info else [])+
             ([args.compact_tables_bundle] if args.compact_tables_bundle else []),directory=True)
@@ -205,6 +217,11 @@ def main():
             shutil.copyfile(runtime/'data/generallexicon/candidate_ranker.coral',general/'candidate_ranker.coral')
             if candidate_ranker_info(general/'candidate_ranker.coral')!=ranker_info:
                 raise ValueError('Candidate ranker changed during package collection')
+        if sentence_info:
+            target = general / sentence_file.name
+            shutil.copyfile(sentence_file, target)
+            if digest(target) != sentence_info['sha256']:
+                raise ValueError('Sentence model changed during package collection')
         if tables_info:
             tables_info['storage']=args.precompiled_tables_storage
             if args.precompiled_tables_storage=='compact':
@@ -259,6 +276,7 @@ def main():
             command=[str(args.makensis.resolve()),'/NOCD','/INPUTCHARSET','UTF8','-DARCH=x64','-DDBG=0','-DPRODUCT_VERSION='+args.version,
                 '-DPACKAGE_DIR='+str(package),'-DOUTPUT_FILE='+str(installer)]
             if character_info:command+=['-DCORAL_PACKAGE_CHARACTER_MODEL=1']
+            if sentence_info:command+=['-DCORAL_PACKAGE_SENTENCE_MODEL=1']
             if ranker_info:command+=['-DCORAL_PACKAGE_CANDIDATE_RANKER=1']
             if tables_info:command+=['-DCORAL_PACKAGE_PRECOMPILED_TABLES=1']
             if tables_info and args.precompiled_tables_storage=='compact':command+=['-DCORAL_PACKAGE_COMPACT_TABLES=1']
@@ -270,7 +288,7 @@ def main():
             if args.sign_mode!='None':subprocess.run(['powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-File',str(sign),'-Mode',args.sign_mode,'-FilePath',str(installer)],check=True)
         record={'format_version':1,'complete':True,'version':args.version,'sign_mode':args.sign_mode,'installer_compiled':bool(installer),
             'edition':'demo' if args.demo else 'standard',
-            'character_model':character_info,
+            'character_model':character_info, 'sentence_model':sentence_info,
             'candidate_ranker':ranker_info,'ranking_profile':provenance.get('ranking_profile'),
             'precompiled_tables':tables_info,
             'pair_bonus_source':provenance.get('pair_bonus_source'),

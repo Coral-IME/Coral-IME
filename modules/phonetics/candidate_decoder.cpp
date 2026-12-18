@@ -22,26 +22,7 @@ namespace
 {
 	constexpr int kPathCandidateLimit = 32;
 	constexpr int kStateBestCap = 8;
-    // 仅汉字参与逐字对齐；英文、符号和无效 UTF-8 不能用于末尾奖励校验。
-    bool han_cells(std::string_view text, std::vector<std::string_view>& cells) {
-        cells.clear();
-        for (size_t at = 0; at < text.size();) {
-            const auto lead = static_cast<unsigned char>(text[at]);
-            const size_t size = lead >= 0xf0 && lead <= 0xf4 ? 4 : lead >= 0xe0 && lead <= 0xef ? 3 : 0;
-            if (!size || at + size > text.size()) return false;
-            unsigned value = lead & (size == 4 ? 7 : 15);
-            for (size_t i = 1; i < size; ++i) {
-                const auto next = static_cast<unsigned char>(text[at + i]);
-                if ((next & 0xc0) != 0x80) return false;
-                value = (value << 6) | (next & 63);
-            }
-            if (size == 4 && value < 0x10000) return false;
-            if (!((value >= 0x3400 && value <= 0x4dbf) || (value >= 0x4e00 && value <= 0x9fff) ||
-                (value >= 0xf900 && value <= 0xfaff) || (value >= 0x20000 && value <= 0x323af))) return false;
-            cells.push_back(text.substr(at, size)); at += size;
-        }
-        return !cells.empty();
-    }
+    using coral::phonetics::syntax::han_cells;
 
     template<class Readings>
     bool align_han_cells(std::string_view word, const Readings& readings, std::string_view input,
@@ -451,7 +432,7 @@ bool coral::phonetics::CandidateDecoder::collect_path_sentence(const int nodeInd
 	return !sentence.empty();
 }
 
-bool coral::phonetics::CandidateDecoder::build_path_solution(const int nodeIndex, const coral::phonetics::ParseIntegers& pathArcs, coral::phonetics::CandidateResult& solution) const
+bool coral::phonetics::CandidateDecoder::build_path_solution(double base_score, const coral::phonetics::ParseIntegers& pathArcs, coral::phonetics::CandidateResult& solution) const
 {
 	const auto& arcs = lattice_->get_arc_array();
 	int pinyinCharLength = 0;
@@ -504,8 +485,7 @@ bool coral::phonetics::CandidateDecoder::build_path_solution(const int nodeIndex
 		}
 	}
 
-	const SearchNode& leaf = search_nodes_[nodeIndex];
-	solution.probability = static_cast<coral::phonetics::Score>(-leaf.cost + search_cost_shift_ * leaf.position);
+	solution.probability = static_cast<coral::phonetics::Score>(base_score);
 	solution.set_probability_with_weight(
 		static_cast<coral::phonetics::Score>(1.0f / (1.0f + static_cast<coral::phonetics::Score>(pinyinCharLength))));
     solution.is_correction_supplement = normal_dictionary_path_ && solution.is_corrected;
@@ -665,7 +645,7 @@ bool coral::phonetics::CandidateDecoder::find_best_paths(
 			if (!acceptedSentences.insert(sentence_buffer_).second)
 				continue;
 			coral::phonetics::CandidateResult solution = take_solution();
-			if (!build_path_solution(currentItem.nodeIndex, pathArcs, solution))
+			if (!build_path_solution(-current.cost + search_cost_shift_ * current.position, pathArcs, solution))
 			{
 				recycle_solution(std::move(solution));
 				continue;
@@ -839,6 +819,71 @@ bool coral::phonetics::CandidateDecoder::comp(const coral::phonetics::CandidateR
 }
 
 #if CORAL_ENABLE_CHARACTER_MODEL
+std::shared_ptr<coral::language_model::SentenceSearch> coral::phonetics::CandidateDecoder::capture_sentence(
+    const vector<coral::phonetics::CandidateResult>& paths) const
+{
+    const auto model = language_model_->sentence_model();
+    if (!model || !language_model_->pair_bonus_model() || !character_context_.empty() ||
+        condition_id_ != kInvalidPhraseId || paths.empty()) return {};
+    const auto input = lattice_->input_pinyin();
+    const auto syllables = paths.front().pinyin.size();
+    if (syllables < 8 || syllables > 15 || input.empty() || input.size() > 50 ||
+        !std::all_of(input.begin(), input.end(), [](char c) { return c >= 'a' && c <= 'z'; })) return {};
+
+    auto request = std::make_shared<coral::language_model::SentenceSearch>();
+    request->model = model;
+    request->pinyin.assign(input);
+    request->end = lattice_->get_vertex_count() - 1;
+    for (const auto& path : paths) {
+        if (!path.is_correction_supplement)
+            request->paths.push_back({path.sentence, double(path.probability) * (input.size() + 1), {}});
+    }
+    const auto& arcs = lattice_->get_arc_array();
+    if (arcs.size() != pair_bonus_arc_states_.size() || arcs.size() != terminal_arc_bonuses_.size()) return {};
+    for (size_t i = 0; i < arcs.size(); ++i) {
+        const auto& arc = arcs[i];
+        if (arc.from < 0 || arc.to <= arc.from || arc.to > request->end ||
+            !is_normal_dictionary_arc(arc) || arc.data.weight == kLogInfiniteSimal) continue;
+        if (request->graph.size() >= 8192) return {};
+        request->graph.push_back({static_cast<int>(i), arc.from, arc.to, pair_bonus_arc_states_[i],
+            double(arc.data.weight) + terminal_arc_bonuses_[i], std::string(arc.data.phrase)});
+    }
+    return request;
+}
+
+void coral::phonetics::CandidateDecoder::apply_sentence(const coral::language_model::SentencePath& winner,
+    vector<coral::phonetics::CandidateResult>& paths) const
+{
+    if (winner.text.empty() || paths.front().sentence == winner.text) return;
+    const double slot = paths.front().ordering_score();
+    auto found = std::find_if(paths.begin(), paths.end(), [&](const auto& p) { return p.sentence == winner.text; });
+    if (found == paths.end()) {
+        // 只允许在已核对的词格上重建完整路径，不将后台字符串直接作为候选上屏。
+        const auto& arcs = lattice_->get_arc_array();
+        int from = 0;
+        for (int id : winner.arcs) {
+            if (id < 0 || static_cast<size_t>(id) >= arcs.size() || arcs[id].from != from ||
+                arcs[id].to <= from || !is_normal_dictionary_arc(arcs[id])) return;
+            from = arcs[id].to;
+        }
+        if (from != lattice_->get_vertex_count() - 1) return;
+        ParseIntegers ids(winner.arcs.begin(), winner.arcs.end());
+        auto candidate = take_solution();
+        if (!build_path_solution(winner.base, ids, candidate) || candidate.sentence != winner.text) {
+            recycle_solution(std::move(candidate));
+            return;
+        }
+        paths.push_back(std::move(candidate));
+        found = paths.end() - 1;
+    }
+    int tie = 1;
+    for (auto& path : paths) {
+        path.learned_order_score = slot;
+        path.learned_order_tie = &path == &*found ? 0 : tie++;
+    }
+    rankSolutions(paths);
+}
+
 void coral::phonetics::CandidateDecoder::rerank_character_paths(
     vector<coral::phonetics::CandidateResult>& paths) const
 {
@@ -875,8 +920,13 @@ void coral::phonetics::CandidateDecoder::rerank_character_paths(
     // 只有参考首选本身满足门槛时没有可重排对象，也无需调用模型。
     if (texts.size() < 2) return;
     std::vector<double> selected_scores;
+    auto sentence = capture_sentence(paths);
     const bool scored = model && coral::language_model::CharacterRerankScope::score(
-        language_model_->shared_character_model(), character_context_, texts, selected_scores);
+        language_model_->shared_character_model(), character_context_, texts, selected_scores, sentence);
+    if (sentence && !sentence->winner.text.empty()) {
+        apply_sentence(sentence->winner, paths);
+        return;
+    }
     std::vector<double> scores(paths.size(), std::numeric_limits<double>::quiet_NaN());
     if (scored) {
         for (size_t i = 0; i < indexes.size(); ++i) scores[indexes[i]] = selected_scores[i];

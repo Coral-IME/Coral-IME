@@ -2,6 +2,7 @@
 #define CORAL_INCLUDE_CORAL_LANGUAGE_MODEL_CHARACTER_RERANK_H_INCLUDED
 
 #include "character_model.h"
+#include "coral/language_model/sentence_model.h"
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
@@ -14,6 +15,7 @@ struct CharacterRerankInput {
     std::string context;
     std::vector<std::string> texts;
     std::vector<double> scores;
+    std::shared_ptr<SentenceSearch> sentence;
 };
 using CharacterRerankBatch = std::vector<CharacterRerankInput>;
 
@@ -27,7 +29,8 @@ public:
     CharacterRerankScope& operator=(const CharacterRerankScope&) = delete;
     bool replayed_all() const;
     static bool score(std::shared_ptr<const CharacterModel> model, std::string_view context,
-        const std::vector<std::string_view>& texts, std::vector<double>& scores);
+        const std::vector<std::string_view>& texts, std::vector<double>& scores,
+        std::shared_ptr<SentenceSearch> sentence = {});
 private:
     CharacterRerankScope* previous_;
     CharacterRerankBatch* capture_ = nullptr;

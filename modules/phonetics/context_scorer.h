@@ -17,6 +17,7 @@
 #include "coral/language_model/candidate_ranker.h"
 #if CORAL_ENABLE_CHARACTER_MODEL
 #include "coral/language_model/character_model.h"
+#include "coral/language_model/sentence_model.h"
 #endif
 #include <cmath>
 #include <unordered_map>
@@ -65,6 +66,7 @@ public:
         return character_model_.get();
     }
     std::shared_ptr<const coral::language_model::CharacterModel> shared_character_model() const { return character_model_; }
+    std::shared_ptr<const coral::language_model::SentenceModel> sentence_model() const { return sentence_model_; }
     double character_weight() const { return character_weight_; }
     const coral::language_model::CandidateRanker* candidate_ranker() const {
         return candidate_ranker_.valid() ? &candidate_ranker_ : nullptr;
@@ -77,6 +79,7 @@ public:
         auto model = std::make_shared<coral::language_model::CharacterModel>();
         if (!model->load_file(path, error)) return false;
         candidate_ranker_ = {};
+        sentence_model_.reset();
         character_model_ = std::move(model);
         character_weight_ = weight; return true;
     }
@@ -91,6 +94,7 @@ private:
     bool pair_bonus_loaded_ = false;
 #if CORAL_ENABLE_CHARACTER_MODEL
     std::shared_ptr<const coral::language_model::CharacterModel> character_model_;
+    std::shared_ptr<const coral::language_model::SentenceModel> sentence_model_;
     double character_weight_ = 0;
     coral::language_model::CandidateRanker candidate_ranker_;
 #endif

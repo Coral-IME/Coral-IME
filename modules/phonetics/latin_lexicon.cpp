@@ -140,7 +140,7 @@ bool coral::phonetics::LatinLexicon::predictive_search(marisa::Agent& agent, con
 	}
 	else
 		resultPhrase = prefixMatch;
-	add_phrase_to_result(resultPhrase, prefixValue, weight, phrases);
+	add_phrase_to_result(resultPhrase, prefixMatch, weight, phrases);
 	return found;
 }
 

@@ -151,7 +151,7 @@ public:
 		const string& sent,
 		coral::phonetics::Score dee,
 		int tickTime);
-	void add_english_lexicon_results(vector<coral::phonetics::CandidateResult>& sentsCache, const string& originalInput, bool sentHitDict, coral::phonetics::Score shortestPathCost, coral::phonetics::ParseTextSet& outputSentences);
+	void add_english_lexicon_results(vector<coral::phonetics::CandidateResult>& sentsCache, const string& originalInput, bool fullPinyinHit, coral::phonetics::Score shortestPathCost, coral::phonetics::ParseTextSet& outputSentences);
 	void begin_load_user_lexicon_by_line();
 	void end_load_user_lexicon_by_line();
 	bool process_mode_with_state_machine(const string& pystring, vector<coral::phonetics::CandidateResult>& sentsCache,const int& asciiMode);
@@ -188,6 +188,7 @@ private:
 	string adjust_candidate_to_boundaries(const string& candidate, const string& originalInput);
 	void adjust_custom_phrases_position(vector<coral::phonetics::CandidateResult>& sentsCache, const string& originalPinyin);
 	bool is_pinyin_full_match(const coral::phonetics::CandidateResult& solution, const string& originalPinyinNoSep);
+    void merge_continuations(PinyinParseContext& context, coral::phonetics::ParseTextSet& output_sentences);
 	void parse_post_middleware(
 		vector<coral::phonetics::CandidateResult>& sents,
 		coral::phonetics::ParseTextSet& outputedSentences,
