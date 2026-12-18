@@ -166,33 +166,39 @@ bool coral::phonetics::ContextScorer::load_surface_model(const filesystem::path&
 }
 
 bool coral::phonetics::ContextScorer::load_pair_bonus_model(const filesystem::path& model,
-    const filesystem::path& lexicon, std::string& error)
+    const filesystem::path& lexicon, std::string& error, coral::storage::StartupStates cache)
 {
     try {
         coral::language_model::PairBonusModel candidate;
         if (!candidate.load_file(model, error)) return false;
-        // 主词库仅用于当前进程的编号缓存，增益文件不绑定其摘要或编号。
-        std::ifstream input(lexicon, std::ios::binary | std::ios::ate);
-        if (!input) { error = "Cannot open pair bonus lexicon cache source"; return false; }
-        const auto length = input.tellg();
-        if (length < std::streamoff(sizeof(coral::storage::LexiconFileHeader)) ||
-            uint64_t(length) > 1024ull * 1024 * 1024) {
-            error = "Invalid pair bonus lexicon cache source size"; return false;
-        }
-        std::vector<char> bytes(static_cast<size_t>(length));
-        input.seekg(0); input.read(bytes.data(), bytes.size());
-        coral::phonetics::LexiconTable table;
-        if (!input || !table.bind_data(bytes.data(), bytes.size())) {
-            error = "Invalid pair bonus lexicon cache source"; return false;
-        }
         std::unordered_map<uint32_t, uint32_t> states;
-        for (uint32_t i = 0; i < table.entry_count(); ++i) {
-            const auto& entry = table.entries()[i];
-            const auto state = candidate.word_state(table.entry_word(entry));
-            if (state) {
-                const auto found = states.emplace(entry.phrase_id, state);
-                if (!found.second && found.first->second != state) {
-                    error = "Conflicting pair bonus phrase identity"; return false;
+        if (cache.model_digest == candidate.payload_digest() &&
+            std::all_of(cache.states.begin(), cache.states.end(),
+                [&](const auto& item) { return item.second <= candidate.word_count(); })) {
+            states = std::move(cache.states);
+        } else {
+            // 主词库仅用于当前进程的编号缓存，增益文件不绑定其摘要或编号。
+            std::ifstream input(lexicon, std::ios::binary | std::ios::ate);
+            if (!input) { error = "Cannot open pair bonus lexicon cache source"; return false; }
+            const auto length = input.tellg();
+            if (length < std::streamoff(sizeof(coral::storage::LexiconFileHeader)) ||
+                uint64_t(length) > 1024ull * 1024 * 1024) {
+                error = "Invalid pair bonus lexicon cache source size"; return false;
+            }
+            std::vector<char> bytes(static_cast<size_t>(length));
+            input.seekg(0); input.read(bytes.data(), bytes.size());
+            coral::phonetics::LexiconTable table;
+            if (!input || !table.bind_data(bytes.data(), bytes.size())) {
+                error = "Invalid pair bonus lexicon cache source"; return false;
+            }
+            for (uint32_t i = 0; i < table.entry_count(); ++i) {
+                const auto& entry = table.entries()[i];
+                const auto state = candidate.word_state(table.entry_word(entry));
+                if (state) {
+                    const auto found = states.emplace(entry.phrase_id, state);
+                    if (!found.second && found.first->second != state) {
+                        error = "Conflicting pair bonus phrase identity"; return false;
+                    }
                 }
             }
         }
@@ -208,7 +214,7 @@ bool coral::phonetics::ContextScorer::load_pair_bonus_model(const filesystem::pa
 
 bool coral::phonetics::ContextScorer::load_g_bin_only(
 	const coral::phonetics::ResourceLocation& gbinFile,
-	const string& versionId)
+	const string& versionId, coral::storage::StartupStates cache)
 {
 	// languagemodel.coral 是唯一的二元模型格式。老部署包没有 BigramGBin ini 键时现场算文件自身 MD5。
 	// POSIX 分支强制校验 identifier 非空匹配，指望文件作为真源。
@@ -229,7 +235,7 @@ bool coral::phonetics::ContextScorer::load_g_bin_only(
     if (input && std::memcmp(magic, "CBGN0001", 8) == 0) {
         std::string error;
         if (identifier.empty() || identifier != hlp::calculateFileMD5(gbinFile.path.string()) ||
-            !load_pair_bonus_model(gbinFile.path, gbinFile.path.parent_path() / "mainlexicon.coral", error)) {
+            !load_pair_bonus_model(gbinFile.path, gbinFile.path.parent_path() / "mainlexicon.coral", error, std::move(cache))) {
             LOG_ERROR("Pair bonus model rejected: " + error);
             return false;
         }

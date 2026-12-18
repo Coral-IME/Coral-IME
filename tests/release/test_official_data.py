@@ -134,6 +134,16 @@ class OfficialDataTest(unittest.TestCase):
         self.assertTrue(info['formal_data_tests']['passed'])
         self.assertFalse(info['installation_verified'])
 
+    def test_service_prewarm_and_manual_launch_are_exclusive(self):
+        self.prepare_release()
+        self.manifest['service_launch'] = True
+        self.write_release()
+        with self.assertRaisesRegex(ValueError, 'Package runtime'):
+            self.bundle()
+        self.manifest['manual_launch'] = False
+        self.write_release()
+        self.bundle()
+
     def test_failed_formal_data_check_blocks_release(self):
         self.prepare_release()
         self.summary['tests'][3]['passed'] = False

@@ -955,15 +955,23 @@ bool coral::phonetics::SyllableParser::load_locked(const coral::phonetics::Lexic
 	
 	if (!shouldLoadAsync) {
 		bool primarySuccess = load_primary_lexicon();
-		bool modelSuccess = load_pinyin_model();
+		bool modelSuccess = load_pinyin_model(primarySuccess);
 		has_loaded_ = primarySuccess && modelSuccess;
 		return has_loaded_;
 	}
 	else {
-		loading_pending_ = loading_tasks_.start({
-            [this] { return load_primary_lexicon(); },
-            [this] { return load_pinyin_model(); }
-        });
+		// 有配套索引时由同一后台任务把校验过的映射交给二元模型，避免两次读取主词库。
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(path.primaryMarisa.path.parent_path() / "startup.idx", ec)) {
+            loading_pending_ = loading_tasks_.start({
+                [this] { return load_primary_lexicon() && load_pinyin_model(true); }
+            });
+        } else {
+            loading_pending_ = loading_tasks_.start({
+                [this] { return load_primary_lexicon(); },
+                [this] { return load_pinyin_model(false); }
+            });
+        }
 		return loading_pending_;
 	}
 }
@@ -973,7 +981,7 @@ bool coral::phonetics::SyllableParser::load_primary_lexicon()
 	return lexicon_manager_.load_primary_lexicon(all_lexicon_path_);
 }
 
-bool coral::phonetics::SyllableParser::load_pinyin_model()
+bool coral::phonetics::SyllableParser::load_pinyin_model(bool primary_ready)
 {
 	const coral::phonetics::LexiconLocations& path = all_lexicon_path_;
 	bool middlewaresAlreadyLoaded = !middlewares_.empty();
@@ -1030,7 +1038,9 @@ bool coral::phonetics::SyllableParser::load_pinyin_model()
 		loggerCheck(correctorLMLoadResult, "correctionLMData load failed", true);
 	}
 
-	loggerCheck(language_model_.load_g_bin_only(path.bigramGBin, path.versionId), "bigram language model load failed", false);
+	auto cache = primary_ready ? lexicon_manager_.get_primary_lexicon().take_startup_states()
+                               : coral::storage::StartupStates{};
+    loggerCheck(language_model_.load_g_bin_only(path.bigramGBin, path.versionId, std::move(cache)), "bigram language model load failed", false);
 #if CORAL_ENABLE_CHARACTER_MODEL
     language_model_.configure_character_model(path.bigramGBin.path.parent_path() / "character_model.coral", smart_candidates_);
 #endif

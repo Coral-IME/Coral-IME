@@ -73,6 +73,7 @@ set(CORAL_PHONETICS_SOURCES
     ../storage/bigram_table.h
     ../storage/bigram_table.cpp
     ../storage/lexicon_table.cpp
+    ../storage/startup_index.cpp
     syllable_parser.cpp
     correction_path.h
     syllable_parser.h

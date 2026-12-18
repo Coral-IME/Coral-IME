@@ -196,7 +196,7 @@ private:
 		coral::LanguageVariant mainType);
 	void build_fuzzy_map();
 	bool load_primary_lexicon();
-	bool load_pinyin_model();
+	bool load_pinyin_model(bool primary_ready);
 
 	void add_ban_and_top_word_results(const string& pinyin, int vertexCount, vector<coral::phonetics::CandidateResult>& sents, coral::phonetics::ParseTextSet& outputSentences, const coral::phonetics::ParseSequences& pinyinSequences, coral::LanguageVariant mainType);
 	void generate_correction_candidates(std::vector<coral::phonetics::syntax::CorrectionResult>& correctionRes

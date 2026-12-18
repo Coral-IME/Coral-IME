@@ -51,6 +51,7 @@ bool PairBonusModel::load(const uint8_t* data, size_t size, std::string& error) 
         picosha2::hash256(data + 80, data + size, digest.begin(), digest.end());
         require(std::equal(digest.begin(), digest.end(), data + 40), "Pair bonus checksum mismatch");
         PairBonusModel candidate;
+        candidate.payload_digest_ = digest;
         candidate.words_.reserve(words);
         candidate.pairs_.reserve(pairs);
         candidate.best_.assign(size_t(words) + 1, 0);

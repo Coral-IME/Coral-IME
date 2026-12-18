@@ -10,6 +10,7 @@
 #include <marisa.h>
 #include "verified_resource.h"
 #include "lexicon_table.h"
+#include "../storage/startup_index.h"
 #include "../storage/phrase_archive_view.hpp"
 #include "support/lookup_filter.hpp"
 #include <functional>
@@ -69,7 +70,8 @@ public:
 	void set_enable_in_m2(bool enabled);
 
 	// 词库导入注音用
-	bool is_loaded() const { return loaded_; }
+	coral::storage::StartupStates take_startup_states() { return std::move(startup_states_); }
+    bool is_loaded() const { return loaded_; }
 	// 遍历所有单字条目（字, 全拼, 权重）；同一字的不同读音各回调一次
 	void for_each_single_char_entry(const std::function<void(std::string_view, std::string_view, float)>& visit) const;
 	// key（全拼，如 "chong'qing"）下是否收录 word，命中时带出权重
@@ -83,6 +85,7 @@ public:
 private:
 	std::string name_;
     std::vector<uint32_t> text_index_;
+    coral::storage::StartupStates startup_states_;
 	// 主词典唯一查询路径：扁平二分布局（mainlexicon.coral），load 时缺失则从 marisa+dat 现场生成
 	coral::phonetics::LexiconTable primary_bin_;
 	// 英文拼写与拼音别名共享同一主词条/模型标识。

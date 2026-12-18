@@ -181,6 +181,7 @@ var DistInstallDir
 var LocalLowDir
 Var LOG_FILE_PATH
 Var TempValue
+Var InstallMutex
 
 !macro CopyLanguageFile langCode
   ; mui/qm removed from build - skip
@@ -509,6 +510,12 @@ Section "MainSection" SEC01
   RMDir /r "$LocalLowDir\coralpinyin\data"
   ; 复制data目录下的文件和文件夹到安装目录（系统词库所有用户共享）
   !insertmacro CopyDataFilesToPath "${NOW_INST_DIR}"
+  DetailPrint "正在生成输入法启动索引..."
+  nsExec::ExecToLog '"${NOW_INST_DIR}\${CORAL_ID_SESSION_HOST_EXE}" --build-startup-index'
+  Pop $0
+  ${If} $0 != 0
+    DetailPrint "启动索引生成失败，首次运行时将直接从词库构建"
+  ${EndIf}
   ; 4. 为安装目录添加UWP应用读取权限（只给读取权限，不给写入权限）
   nsExec::Exec 'icacls "${NOW_INST_DIR}" /grant "*S-1-15-2-1:(OI)(CI)RX"'
   
@@ -625,17 +632,30 @@ Section -Post
   ${If} $0 != 0
     MessageBox MB_ICONEXCLAMATION "安装已完成，但旧版进程仍在运行。请注销或重启 Windows 后使用新版本。"
   ${EndIf}
-  ; 演示包由用户从开始菜单启动，不嵌入本地额外安装的启动插件。
-!ifndef CORAL_MANUAL_LAUNCH
-  Call EndRun
-!endif
+  StrCpy $TempValue $0
   ; 清理安装标记：HKLM+ HKCU
   DeleteRegValue ${PRODUCT_UNINST_ROOT_KEY_HKLM} "${PRODUCT_UNINST_KEY}" "IsReinstalling"
   DeleteRegValue ${PRODUCT_UNINST_ROOT_KEY} "${PRODUCT_UNINST_KEY}" "IsReinstalling"
+  ; 完成全部写入并释放安装互斥量后，服务才允许拉起用户进程。
+  System::Call 'kernel32::CloseHandle(p $InstallMutex)'
+  ${If} $TempValue == 0
+!ifdef CORAL_SERVICE_LAUNCH
+    nsExec::ExecToLog '"${NOW_INST_DIR}\${CORAL_ID_SERVICE_EXE}" --prewarm'
+    Pop $0
+    ${If} $0 != 0
+      DetailPrint "预启动未完成，使用输入法时将自动重试"
+    ${EndIf}
+!else
+!ifndef CORAL_MANUAL_LAUNCH
+    Call EndRun
+!endif
+!endif
+  ${EndIf}
 SectionEnd
 !macro ACQUIRE_MUTEX_IMPL
   System::Call 'kernel32::CreateMutex(p 0, i 0, t "${CORAL_ID_INSTALLATION_MUTEX}") p .r0 ?e'
   Pop $1
+  StrCpy $InstallMutex $0
   ${If} $1 == 183
     MessageBox MB_ICONEXCLAMATION|MB_OK "已有安装/卸载程序在运行，请先关闭后再重试。"
     Abort
@@ -719,10 +739,12 @@ Function un.onUninstSuccess
   MessageBox MB_ICONINFORMATION|MB_OK "$(^Name) 现已从您的计算机移除"
 FunctionEnd
 
+!ifndef CORAL_SERVICE_LAUNCH
 !ifndef CORAL_MANUAL_LAUNCH
 Function EndRun
   ShellExecAsUser::ShellExecAsUser "" "${NOW_INST_DIR}\${CORAL_ID_SETTINGS_EXE}" "--startup-type=3"
 FunctionEnd
+!endif
 !endif
 
 Function KillRunningProc

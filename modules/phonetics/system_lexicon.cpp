@@ -121,21 +121,11 @@ bool coral::phonetics::SystemLexicon::load(const coral::phonetics::ResourceLocat
 	// 主加载可在后台进行，此时英文词库已可用。
 	std::shared_ptr<const EnglishWords> englishSnapshot = std::move(englishWords);
 	std::atomic_store_explicit(&english_words_, std::move(englishSnapshot), std::memory_order_release);
-	// 索引只持有原条目下标，不复制词库文本，也不改变磁盘格式。
-    text_index_.resize(primary_bin_.entry_count());
-    std::iota(text_index_.begin(), text_index_.end(), 0u);
-    const auto less = [&](uint32_t a, uint32_t b) {
-        const auto wa = primary_bin_.entry_word(entries[a]), wb = primary_bin_.entry_word(entries[b]);
-        if (wa != wb) return wa < wb;
-        const auto pa = primary_bin_.entry_pinyin(entries[a]), pb = primary_bin_.entry_pinyin(entries[b]);
-        if (pa != pb) return pa < pb;
-        return entries[a].weight > entries[b].weight;
-    };
-    std::sort(text_index_.begin(), text_index_.end(), less);
-    text_index_.erase(std::unique(text_index_.begin(), text_index_.end(), [&](uint32_t a, uint32_t b) {
-        return primary_bin_.entry_word(entries[a]) == primary_bin_.entry_word(entries[b]) &&
-            primary_bin_.entry_pinyin(entries[a]) == primary_bin_.entry_pinyin(entries[b]);
-    }), text_index_.end());
+    startup_states_ = {};
+    if (!coral::storage::read_startup_index(binPath.parent_path(), bin_mapper_.data(), bin_mapper_.size(),
+            primary_bin_.entry_count(), text_index_, startup_states_)) {
+        coral::storage::build_text_index(primary_bin_, text_index_);
+    }
     set_max_length(30);
 	loaded_ = true;
 	LOG_INFO("Langengine: primary lexicon flat bin enabled: " + binPath.string());

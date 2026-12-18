@@ -139,8 +139,11 @@ def main():
     parser.add_argument('--compact-tables-bundle',type=Path,help='Reuse an explicit CSTPACK1 bundle; native restoration and exact pairing are still verified')
     parser.add_argument('--demo',action='store_true',help='Mark the demo installer; launch manually from the Start menu')
     parser.add_argument('--manual-launch',action='store_true',help='Launch from the Start menu; use standard NSIS without ShellExecAsUser')
+    parser.add_argument('--service-launch',action='store_true',help='Prewarm through the installed Windows service')
     args=parser.parse_args()
     try:
+        if args.service_launch and (args.demo or args.manual_launch):
+            raise ValueError('Service launch requires a non-manual standard package')
         if not re.fullmatch(r'\d+\.\d+\.\d+\.\d+',args.version) or any(int(x)>65535 for x in args.version.split('.')):raise ValueError('Version must have four components, each <= 65535')
         if args.compact_tables_bundle and (not args.precompiled_tables_dir or args.precompiled_tables_storage!='compact'):
             raise ValueError('--compact-tables-bundle requires compact precompiled tables')
@@ -281,6 +284,7 @@ def main():
             if tables_info:command+=['-DCORAL_PACKAGE_PRECOMPILED_TABLES=1']
             if tables_info and args.precompiled_tables_storage=='compact':command+=['-DCORAL_PACKAGE_COMPACT_TABLES=1']
             if args.demo:command+=['-DCORAL_DEMO_PACKAGE=1']
+            if args.service_launch:command+=['-DCORAL_SERVICE_LAUNCH=1']
             if args.demo or args.manual_launch:command+=['-DCORAL_MANUAL_LAUNCH=1']
             if args.sign_mode!='None':command+=['-DCORAL_SIGN_SCRIPT='+str(sign),'-DCORAL_SIGN_MODE='+args.sign_mode]
             command+=[str(CODE_ROOT/'packaging/windows/coralpinyin_lite.nsi')]
@@ -292,7 +296,7 @@ def main():
             'candidate_ranker':ranker_info,'ranking_profile':provenance.get('ranking_profile'),
             'precompiled_tables':tables_info,
             'pair_bonus_source':provenance.get('pair_bonus_source'),
-            'manual_launch':args.demo or args.manual_launch,
+            'manual_launch':args.demo or args.manual_launch,'service_launch':args.service_launch,
             'runtime':{key:provenance.get(key) for key in ('data_version','engine_version','model_mode','installer_bins_match')},
             'runtime_manifest_sha256':digest(runtime/'runtime-manifest.json'),'x86_tsf_sha256':digest(args.x86_tsf),
             'files':inventory(package),'license_files':copied_licenses,

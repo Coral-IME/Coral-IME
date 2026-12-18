@@ -75,7 +75,8 @@ def bundle(package_dir, output_dir, version, source_sha, repository, run_url,
                 or runtime.get('data_version') != lock['data_version']
                 or runtime.get('model_mode') != lock['model_mode']
                 or runtime.get('installer_bins_match') is not True
-                or manifest.get('manual_launch') is not True):
+                or not ((manifest.get('manual_launch') is True and manifest.get('service_launch', False) is False)
+                        or (manifest.get('manual_launch') is False and manifest.get('service_launch') is True))):
             raise ValueError('Package runtime differs from the requested official data and source')
         summary = json.loads(Path(test_summary).read_text(encoding='utf-8'))
         expected_tests = {'sequence_test', 'lexicon_import_engine_test', 'uvmode_engine_test', 'config_gate_test'}

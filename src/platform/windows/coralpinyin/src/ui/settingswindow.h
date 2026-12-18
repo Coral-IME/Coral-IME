@@ -128,7 +128,8 @@ private:
 	static void paintSidebar(HDC dc);
 	static int navHitTest(POINT point);
 	static RECT navRect(int index);
-	static void loadAllPages();        // 从 sConfig 读回全部控件状态
+	static void ensure_page(int index);
+    static void load_page(int index);
 	static void loadRoutinePage();
 	static void loadKeyboardPage();
 	static void loadAppearancePage();
@@ -165,7 +166,8 @@ private:
 	static inline SettingsSkin s_skin{};
 	static constexpr int kPageCount = 8;
 	static inline HWND s_viewports[kPageCount] = {};
-	static inline HWND s_pages[kPageCount] = {};   // 控件父窗口（可滚动内容），GetDlgItem 以此为准
+	static inline bool s_page_ready[kPageCount] = {};
+    static inline HWND s_pages[kPageCount] = {};   // 控件父窗口（可滚动内容），GetDlgItem 以此为准
 	static inline int s_scroll[kPageCount] = {};
 	static inline int s_currentPage = 0;
 	static inline int s_navHover = -1;

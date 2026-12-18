@@ -2,6 +2,7 @@
 #include "candidate_decoder.h"
 #include "lexicon_catalog.h"
 #include "coral/language_model/pair_bonus_model.h"
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <random>
@@ -70,6 +71,34 @@ int main(int argc, char** argv) {
         if (model.pair_bonus_state(12) != a || renumbered.pair_bonus_state(112) != a ||
             renumbered.pair_bonus_state(12) != 0) return 6;
         if (model.load_pair_bonus_model(argv[2], argv[4], error) || model.pair_bonus_state(12) != a) return 7;
+#ifdef _WIN32
+        // 人工词库验证安装索引、摘要失配、截断和读取失败不污染已发布结果。
+        const auto dir = std::filesystem::path(argv[4]).parent_path() / "index-check";
+        std::filesystem::create_directories(dir);
+        std::filesystem::copy_file(argv[4], dir / "mainlexicon.coral", std::filesystem::copy_options::overwrite_existing);
+        std::filesystem::copy_file(argv[1], dir / "languagemodel.coral", std::filesystem::copy_options::overwrite_existing);
+        if (!coral::storage::write_startup_index(dir)) return 30;
+        std::ifstream source(argv[4], std::ios::binary);
+        std::vector<char> bytes((std::istreambuf_iterator<char>(source)), std::istreambuf_iterator<char>());
+        LexiconTable primary;
+        if (!primary.bind_data(bytes.data(), bytes.size())) return 31;
+        std::vector<uint32_t> ordered, cached;
+        coral::storage::build_text_index(primary, ordered);
+        coral::storage::StartupStates states;
+        const auto read_index = [&] {
+            return coral::storage::read_startup_index(dir, bytes.data(), bytes.size(), primary.entry_count(), cached, states);
+        };
+        if (!read_index() || cached != ordered || states.states.at(12) != a) return 32;
+        ContextScorer accelerated, changed;
+        if (!accelerated.load_pair_bonus_model(argv[1], dir / "unused", error, states) ||
+            accelerated.pair_bonus_state(12) != a) return 33;
+        if (!changed.load_pair_bonus_model(argv[3], argv[4], error, states) || changed.pair_bonus_state(12)) return 34;
+        bytes.back() ^= 1;
+        if (read_index()) return 35;
+        bytes.back() ^= 1;
+        std::filesystem::resize_file(dir / "startup.idx", 90);
+        if (read_index() || cached != ordered || states.states.at(12) != a) return 36;
+#endif
         std::mt19937 random(20261030);
         const auto expected_bonus = [](uint32_t previous, uint32_t next) {
             if (previous == 12 && next == 13) return 8.;

@@ -95,6 +95,7 @@ void check_scale(HWND window, UINT dpi, const std::filesystem::path& output)
     }
     for (int index = 0; index < PAGE_COUNT; ++index) {
         if (!coral::speech::win32::kSpeechFeatureEnabled && index == speech_index) {
+            SettingsWindow::ensure_page(index);
             // 临时屏蔽入口后仍构建隐藏页缓存，验证保留的页面实现可正常布局。
             BuildPageCache(index, SettingsWindow::s_pages[index]);
             continue;
@@ -106,6 +107,10 @@ void check_scale(HWND window, UINT dpi, const std::filesystem::path& output)
         BuildPageCache(index, SettingsWindow::s_pages[index]);
         RECT page{};
         GetClientRect(SettingsWindow::s_pages[index], &page);
+        RECT viewport_client{};
+        GetClientRect(SettingsWindow::s_viewports[index], &viewport_client);
+        require(std::abs(page.right - (viewport_client.right - scale.pixels(SettingsWindow::skin().scrollGutter))) <= 1,
+            "Page covers the settings scrollbar gutter");
         require(std::abs(g_layouts[index].cache->width() - page.right) <= 1,
             "Page cache is not allocated at physical resolution");
         require(std::abs(g_layouts[index].cache->height() - page.bottom) <= 1,
@@ -223,7 +228,10 @@ void check_shortcut_conflicts(HWND window, const std::filesystem::path& output)
     _putenv_s("CORAL_USER_DATA_DIR", scratch.string().c_str());
     _putenv_s("CORAL_LANGENGINE_DATA_DIR", scratch.string().c_str());
     sConfig->init(ini_path.string());
-    SettingsWindow::loadAllPages();
+    for (int i = 0; i < PAGE_COUNT; ++i) {
+        if (SettingsWindow::s_page_ready[i]) SettingsWindow::load_page(i);
+        else SettingsWindow::ensure_page(i);
+    }
     // 通过真实的单选控件和延迟布局消息来回切换，校验配置和页面同时变化。
     SettingsWindow::switchPage(0);
     HWND routine = SettingsWindow::s_pages[0];
@@ -538,6 +546,10 @@ int main(int argc, char** argv)
             HWND window = CreateWindowExW(0, kWindowClass, L"Settings DPI test", WS_OVERLAPPED | WS_CAPTION | WS_CLIPCHILDREN,
                 0, 0, 1500, 1050, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
             require(window != nullptr, "Cannot create production settings window");
+            require(SettingsWindow::s_page_ready[0], "First page unavailable");
+            for (int i = 1; i < PAGE_COUNT; ++i)
+                require(!SettingsWindow::s_page_ready[i] && !GetWindow(SettingsWindow::s_pages[i], GW_CHILD),
+                    "Hidden settings controls were created at startup");
             require(settings_launches.empty(), "Opening preferences launched system settings automatically");
             require(AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(window),
                 DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2), "Settings window did not opt into per-monitor V2");

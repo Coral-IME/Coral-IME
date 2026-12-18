@@ -1,5 +1,6 @@
 #include "coral/transport/session_wire.h"
 #include "session_endpoint.h"
+#include "modules/storage/startup_index.h"
 #include "pipe_session_client.h"
 #include "crash_reporter.h"
 #include "text_file_helpers.hpp"
@@ -483,8 +484,18 @@ int run_host()
 } // namespace
 } // 命名空间 coral::runtime 结束
 
-int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int)
 {
+    // 安装时只处理程序同目录的固定资源，不接触用户配置、会话或共享对象。
+    if (args && wcscmp(args, L"--build-startup-index") == 0) {
+        try {
+            wchar_t path[MAX_PATH]{};
+            const auto length = GetModuleFileNameW(nullptr, path, MAX_PATH);
+            if (!length || length >= MAX_PATH) return 6;
+            const auto dir = std::filesystem::path(path).parent_path() / "data" / "generallexicon";
+            return coral::storage::write_startup_index(dir) ? 0 : 6;
+        } catch (...) { return 6; }
+    }
     coral::diagnostics::install_crash_reporter(coral::diagnostics::CrashModule::kSessionHost);
     try { return coral::runtime::run_host(); }
     catch (...) { return 4; }

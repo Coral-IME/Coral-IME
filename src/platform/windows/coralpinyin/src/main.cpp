@@ -50,7 +50,7 @@ void PrelaunchRuntimeProcesses()
 
 const LPCWSTR szPinyinMutexName = L"CORALPINYIN{446574D8-E23F-4956-A2A9-7FB0E5F79080}";
 
-bool _IsMultiProcess() {
+bool _IsMultiProcess(bool show_settings) {
 	HANDLE hMutex = CreateMutex(nullptr, FALSE, szPinyinMutexName);
 	if (hMutex == nullptr) {
 		return true;
@@ -58,8 +58,10 @@ bool _IsMultiProcess() {
 
 	if (GetLastError() == ERROR_ALREADY_EXISTS)
 	{
-		CIpcClient client(getEngineServerName());
-		client.Call(L"showSettingMenu");
+        if (show_settings) {
+            CIpcClient client(getEngineServerName());
+            client.Call(L"showSettingMenu");
+        }
 		CloseHandle(hMutex);
 		return true;
 	}
@@ -108,7 +110,7 @@ int main(int argc, char* argv[])
 	LOG_TRACE("CoralPinyin starting with startup type: " + std::to_string(startupType));
 
 	coral::diagnostics::install_crash_reporter(coral::diagnostics::CrashModule::kSettings);
-	if (_IsMultiProcess())
+	if (_IsMultiProcess(startupType == 4 || argc == 1))
 	{
 		return -1;
 	}

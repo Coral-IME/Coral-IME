@@ -2317,7 +2317,8 @@ void SettingsWindow::showInstance()
 	DpiContext context(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 	registerClass();
 	if (s_hwnd) {
-		loadAllPages();
+		for (int i = 0; i < PAGE_COUNT; ++i)
+            if (s_page_ready[i]) load_page(i);
 		ShowWindow(s_hwnd, SW_SHOWNORMAL);
 		bringToTopAndActivate();
 		return;
@@ -2363,7 +2364,6 @@ void SettingsWindow::setSkin(const SettingsSkin& skin)
 	destroyFonts();
 	createFonts();
 	createControls();
-	loadAllPages();
 	switchPage(s_currentPage);
 	invalidate_logical_rect(s_hwnd, nullptr, TRUE);
 }
@@ -2443,7 +2443,6 @@ LRESULT CALLBACK SettingsWindow::wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
 		g_phraseTab = 0;
 		createFonts();
 		createControls();
-		loadAllPages();
 		switchPage(0);
 		return 0;
 	case WM_DESTROY:
@@ -2511,9 +2510,11 @@ LRESULT CALLBACK SettingsWindow::wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
 			SWP_NOZORDER | SWP_NOACTIVATE);
 		createFonts();
 		createControls();
-		loadAllPages();
 		switchPage(current);
-		for (int i = 0; i < PAGE_COUNT; ++i) scrollPage(i, scroll[i]);
+		for (int i = 0; i < PAGE_COUNT; ++i) {
+            if (scroll[i] > 0) ensure_page(i);
+            scrollPage(i, scroll[i]);
+        }
 		invalidate_logical_rect(hwnd, nullptr, FALSE);
 		return 0;
 	}
@@ -2820,19 +2821,6 @@ void SettingsWindow::createControls()
 		s_scroll[i] = 0;
 	}
 
-	createRoutinePage();
-	createKeyboardPage();
-	createAppearancePage();
-	createLexiconPage();
-	createPhrasePage();
-	createSeniorPage();
-    createSpeechPage();
-	createAboutPage();
-
-	for (int i = 0; i < PAGE_COUNT; ++i)
-		position_window(s_pages[i], nullptr, 0, 0, pageWidth,
-			(std::max)(static_cast<int>(client.bottom), g_layouts[i].height),
-			SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
 }
 
 void SettingsWindow::destroyPages()
@@ -2841,6 +2829,7 @@ void SettingsWindow::destroyPages()
 		if (s_viewports[i]) DestroyWindow(s_viewports[i]);
 		s_viewports[i] = nullptr;
 		s_pages[i] = nullptr;
+        s_page_ready[i] = false;
 		s_scroll[i] = 0;
 		g_layouts[i] = PageLayout();
 	}
@@ -3162,9 +3151,36 @@ void SettingsWindow::createSpeechPage()
     b.finish();
 }
 
+void SettingsWindow::ensure_page(int index)
+{
+    if (index < 0 || index >= PAGE_COUNT || !s_pages[index]) return;
+    // 隐藏页面只保留容器。首次访问才建控件、枚举字体、读词库或解密凭据。
+    if (!s_page_ready[index]) {
+        using SettingsEnum::SettingType;
+        switch (static_cast<SettingType>(index)) {
+        case SettingType::routine: createRoutinePage(); break;
+        case SettingType::keyboard: createKeyboardPage(); break;
+        case SettingType::appearance: createAppearancePage(); break;
+        case SettingType::lexicon: createLexiconPage(); break;
+        case SettingType::phrase: createPhrasePage(); break;
+        case SettingType::senior: createSeniorPage(); break;
+        case SettingType::speech: createSpeechPage(); break;
+        case SettingType::about: createAboutPage(); break;
+        }
+        s_page_ready[index] = true;
+        load_page(index);
+        RECT viewport{};
+        logical_client_rect(s_viewports[index], &viewport);
+        position_window(s_pages[index], nullptr, 0, 0, viewport.right - s_skin.scrollGutter,
+            (std::max)(static_cast<int>(viewport.bottom), g_layouts[index].height),
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
+    }
+}
+
 void SettingsWindow::switchPage(int index)
 {
-	if (index < 0 || index >= PAGE_COUNT) return;
+    ensure_page(index);
+    if (index < 0 || index >= PAGE_COUNT || !s_page_ready[index]) return;
 	for (int i = 0; i < PAGE_COUNT; ++i) {
 		if (s_viewports[i])
 			ShowWindow(s_viewports[i], i == index ? SW_SHOW : SW_HIDE);
@@ -3176,19 +3192,24 @@ void SettingsWindow::switchPage(int index)
 	invalidate_logical_rect(s_hwnd, &sidebar, FALSE);
 }
 
-void SettingsWindow::loadAllPages()
+void SettingsWindow::load_page(int index)
 {
-    if ((GetDlgItem(s_pages[0], ID_R_SCHEME) != nullptr) != sConfig->getIsDoublepinyinMode())
-        rebuildPage((int)SettingsEnum::SettingType::routine);
-    else
-        loadRoutinePage();
-	loadKeyboardPage();
-	loadAppearancePage();
-	loadLexiconPage();
-	loadPhrasePage();
-	loadSeniorPage();
-    loadSpeechPage();
-	loadAboutPage();
+    using SettingsEnum::SettingType;
+    switch (static_cast<SettingType>(index)) {
+    case SettingType::routine:
+        if ((GetDlgItem(s_pages[0], ID_R_SCHEME) != nullptr) != sConfig->getIsDoublepinyinMode())
+            rebuildPage(index);
+        else
+            loadRoutinePage();
+        break;
+    case SettingType::keyboard: loadKeyboardPage(); break;
+    case SettingType::appearance: loadAppearancePage(); break;
+    case SettingType::lexicon: loadLexiconPage(); break;
+    case SettingType::phrase: loadPhrasePage(); break;
+    case SettingType::senior: loadSeniorPage(); break;
+    case SettingType::speech: loadSpeechPage(); break;
+    case SettingType::about: loadAboutPage(); break;
+    }
 }
 
 void SettingsWindow::loadRoutinePage()
@@ -3375,7 +3396,7 @@ void SettingsWindow::rebuildPage(int index)
 	if (index != (int)SettingType::appearance && index != (int)SettingType::phrase &&
         index != (int)SettingType::routine) return;
 	HWND page = s_pages[index];
-	if (!page) return;
+	if (!page || !s_page_ready[index]) return;
 	SendMessageW(page, WM_SETREDRAW, FALSE, 0);
 	while (HWND child = GetWindow(page, GW_CHILD))
 		DestroyWindow(child);

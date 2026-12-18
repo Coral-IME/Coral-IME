@@ -1,6 +1,7 @@
 ﻿#include "coral/product/product_identity.h"
 #include <windows.h>
 #include "launch_rpc_server.h"
+#include "ipcclient.h"
 #include "windows_launch_actions.h"
 #include "trace_log.h"
 #include "text_file_helpers.hpp"
@@ -100,4 +101,18 @@ int run_service()
 } // namespace
 } // 命名空间 coral::service 结束
 
-int wmain() { return coral::service::run_service(); }
+int wmain(int argc, wchar_t** argv) {
+    // 安装器仅请求服务在调用方所属会话预热。用户程序始终由服务使用登录用户令牌启动。
+    if (argc == 2 && wcscmp(argv[1], L"--prewarm") == 0) {
+        DWORD session = 0;
+        if (!ProcessIdToSessionId(GetCurrentProcessId(), &session) || !session) return 1;
+        CString id;
+        id.Format(L"%u", session);
+        CIpcClient client(coral::product::kServiceBridgeWide);
+        client.Add(id);
+        if (FAILED(client.Call(L"LaunchMainProcess"))) return 2;
+        const auto status = client.Get(L"status");
+        return status == L"launched" || status == L"already_running" ? 0 : 3;
+    }
+    return coral::service::run_service();
+}

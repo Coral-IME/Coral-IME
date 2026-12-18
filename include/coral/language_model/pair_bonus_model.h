@@ -1,5 +1,6 @@
 #ifndef CORAL_INCLUDE_CORAL_LANGUAGE_MODEL_PAIR_BONUS_MODEL_H_INCLUDED
 #define CORAL_INCLUDE_CORAL_LANGUAGE_MODEL_PAIR_BONUS_MODEL_H_INCLUDED
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -17,6 +18,8 @@ public:
     double bonus(uint32_t previous, uint32_t next) const;
     double best_bonus(uint32_t next) const;
     double max_bonus() const { return max_bonus_; }
+    const std::array<uint8_t, 32>& payload_digest() const { return payload_digest_; }
+    size_t word_count() const { return words_.size(); }
     size_t pair_count() const { return pairs_.size(); }
     void reset() { *this = PairBonusModel{}; }
 private:
@@ -24,6 +27,7 @@ private:
     std::unordered_map<std::string, uint32_t> words_;
     std::vector<Pair> pairs_;
     std::vector<float> best_;
+    std::array<uint8_t, 32> payload_digest_{};
     double max_bonus_ = 0;
 };
 }

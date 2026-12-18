@@ -10,6 +10,7 @@
 #include <thirdparty/parallel_hashmap/phmap.h>
 #include <marisa.h>
 #include "bigram_table.h"
+#include "../storage/startup_index.h"
 #include "../storage/phrase_archive_view.hpp"
 #include "verified_resource.h"
 #include "coral/language_model/surface_model.h"
@@ -35,7 +36,7 @@ public:
 	// 前词不在模型中返回 LOG_INFINITE_SIMAL（与旧 wsfa 语义一致）。
 	coral::phonetics::Score get_bigram(const uint32_t prevId, const uint32_t successor_id) const;
 	bool load_g_bin_only(const coral::phonetics::ResourceLocation& gbinFile,
-		const string& versionId);
+		const string& versionId, coral::storage::StartupStates cache = {});
 
 	// 组合解码接口：直接暴露 languagemodel.coral 模型视图
 	const coral::phonetics::BigramTable* gbin() const {
@@ -47,7 +48,7 @@ public:
     bool load_surface_model(const filesystem::path& model, const filesystem::path& lexicon,
         std::string& error);
     bool load_pair_bonus_model(const filesystem::path& model, const filesystem::path& lexicon,
-        std::string& error);
+        std::string& error, coral::storage::StartupStates cache = {});
     const coral::language_model::PairBonusModel* pair_bonus_model() const {
         return pair_bonus_loaded_ && pair_bonus_ && pair_bonus_->max_bonus() > 0 ? pair_bonus_.get() : nullptr;
     }
