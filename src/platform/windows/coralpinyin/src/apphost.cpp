@@ -4,6 +4,7 @@
 #include "clipboardhistory.h"
 #include "update_coordinator.h"
 #include "speech_runtime.h"
+#include "speech_provider.h"
 
 namespace
 {
@@ -112,13 +113,11 @@ bool appStartSpeech()
     if (!coral::speech::win32::kSpeechFeatureEnabled) return true;
     coral::speech::win32::SpeechServices services;
     services.settings = [] {
-        return coral::speech::win32::SpeechSettings{sConfig->get_speech_enabled(), sConfig->get_speech_key_configured(),
-            sConfig->get_speech_shortcut(), sConfig->get_speech_credential_revision()};
+        const auto provider = coral::speech::win32::provider_status();
+        return coral::speech::win32::SpeechSettings{sConfig->get_speech_enabled(), provider.configured,
+            sConfig->get_speech_shortcut(), provider.revision};
     };
-    services.credentials = [] {
-        auto pair = sConfig->get_speech_credentials();
-        return coral::speech::TencentCredentials{std::move(pair.first), std::move(pair.second), {}};
-    };
+    services.open_stream = coral::speech::win32::open_provider_stream;
     g_speech = std::make_unique<coral::speech::win32::SpeechRuntime>(std::move(services));
     if (!g_speech->start()) { g_speech.reset(); return false; }
     return true;

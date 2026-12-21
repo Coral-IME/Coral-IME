@@ -9,6 +9,44 @@
 using namespace coral::speech;
 using namespace coral::speech::win32;
 namespace {
+class FixtureSession final : public StreamingSession {
+public:
+    FixtureSession(TranscriptCallback callback, std::atomic<unsigned>& frame_count, std::atomic<unsigned>& finish_count,
+        std::atomic<bool>& recognizing, std::atomic<bool>& late, bool empty, bool network_failure, bool incomplete)
+        : callback_(std::move(callback)), frame_count_(frame_count), finish_count_(finish_count), recognizing_(recognizing),
+          late_(late), empty_(empty), network_failure_(network_failure), incomplete_(incomplete) {}
+    Failure push_pcm(const std::uint8_t* data, std::size_t bytes) override {
+        if (!valid_pcm_frame(data, bytes)) return Failure::kInvalidAudio;
+        ++frame_count_;
+        if (!empty_) {
+            callback_({"sentence-1", "语音书", false});
+            callback_({"sentence-1", "语音输入", false});
+        }
+        return Failure::kNone;
+    }
+    Result finish(const RequestControl& control) override {
+        ++finish_count_;
+        recognizing_ = true;
+        while (late_ && !control.cancelled->load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        Result result;
+        if (control.cancelled->load()) result.failure = Failure::kCancelled;
+        else if (network_failure_) result.failure = Failure::kNetwork;
+        else if (!empty_ && !incomplete_) {
+            callback_({"sentence-1", "语音输入已接通。", true});
+            callback_({"sentence-1", "旧的临时结果", false});
+        }
+        recognizing_ = false;
+        return result;
+    }
+    void cancel() noexcept override {}
+private:
+    TranscriptCallback callback_;
+    std::atomic<unsigned>& frame_count_;
+    std::atomic<unsigned>& finish_count_;
+    std::atomic<bool>& recognizing_;
+    std::atomic<bool>& late_;
+    bool empty_, network_failure_, incomplete_;
+};
 void require(bool condition, const char* reason) { if (!condition) throw std::runtime_error(reason); }
 std::wstring text(HWND window) { wchar_t value[2048]{}; GetWindowTextW(window,value,2048); return value; }
 void wait(SpeechRuntime& runtime,unsigned ms) {
@@ -51,24 +89,24 @@ int main(int argc,char** argv) {
             CoUninitialize();return 0;
         }
         bool interactive=installed_ime||(argc>2 && std::string(argv[2])=="interactive");
-        SpeechSettings settings;TencentCredentials credentials;
-        std::atomic<unsigned> captures{0},recognitions{0};std::atomic<bool> recording{false},late{false},recognizing{false};
-        bool microphone=true,clipboard_busy=false,empty=false,network_failure=false;std::wstring copied;unsigned copies=0;
+        SpeechSettings settings;
+        std::atomic<unsigned> captures{0},recognitions{0},frames{0};std::atomic<bool> recording{false},late{false},recognizing{false};
+        bool microphone=true,clipboard_busy=false,empty=false,network_failure=false,incomplete=false;std::wstring copied;unsigned copies=0;
         SpeechServices services;services.instance_name=L"CoralSpeechTest-"+std::to_wstring(GetCurrentProcessId());
         services.enable_keyboard=false;services.enable_text_insertion=interactive;
-        services.settings=[&]{return settings;};services.credentials=[&]{return credentials;};
+        services.settings=[&]{return settings;};
         services.copy_text=[&](const std::wstring& value){if(clipboard_busy)return false;copied=value;++copies;return true;};
         services.microphone=[&]{return MicrophoneInfo{microphone,L"Test",L"No test microphone"};};
-        services.capture=[&](const std::atomic<bool>& stop,const std::atomic<bool>& cancelled,unsigned seconds,const std::function<void(CaptureProgress)>& progress){
-            ++captures;recording=true;progress({1200,45});auto started=GetTickCount64();
-            while(!stop&&!cancelled&&!(seconds==5&&GetTickCount64()-started>100))std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        services.capture=[&](const std::atomic<bool>& stop,const std::atomic<bool>& cancelled,unsigned seconds,const std::function<void(CaptureProgress)>& progress,const PcmFrameSink& sink){
+            ++captures;progress({1200,45});auto started=GetTickCount64();
             CaptureResult result;result.audio.format=AudioFormat::kPcm;result.audio.bytes={0,0};result.peak_level=45;
+            if(sink && !cancelled)result.failure=sink(result.audio.bytes.data(),result.audio.bytes.size());
+            recording=true;
+            while(!stop&&!cancelled&&!(seconds==5&&GetTickCount64()-started>100))std::this_thread::sleep_for(std::chrono::milliseconds(5));
             result.cancelled=cancelled;recording=false;return result;
         };
-        services.recognize=[&](const AudioClip& audio,const TencentCredentials& key,const RequestControl& control){
-            ++recognitions;recognizing=true;require(audio.sample_rate==16000&&key.secret_id=="fixture-id","Wrong Windows-to-core request");
-            while(late&&!control.cancelled->load())std::this_thread::sleep_for(std::chrono::milliseconds(5));
-            Result result;result.failure=network_failure?Failure::kNetwork:Failure::kNone;result.text=empty?"":"语音输入已接通。";recognizing=false;return result;
+        services.open_stream=[&](TranscriptCallback callback,const RequestControl&){
+            return std::make_unique<FixtureSession>(std::move(callback),frames,recognitions,recognizing,late,empty,network_failure,incomplete);
         };
         // 真实注入仅用于显式交互验收，并且只能向本测试创建的窗口发送。
         WNDCLASSW cls{};cls.hInstance=GetModuleHandleW(nullptr);cls.lpszClassName=L"Coral.Speech.EditorFixture";cls.lpfnWndProc=DefWindowProcW;RegisterClassW(&cls);
@@ -81,13 +119,15 @@ int main(int argc,char** argv) {
         auto end=[&]{SendMessageW(host,kSpeechPushToTalkEndMessage,0,0);};
         runtime.open();require(!runtime.window()&&captures==0,"Legacy entry opened UI");
         begin();wait(runtime,80);require(captures==0,"Disabled shortcut recorded audio");settings.enabled=true;
-        begin();wait(runtime,80);require(captures==0,"Missing credentials recorded audio");settings.configured=true;credentials={"fixture-id","fixture-secret"};microphone=false;
+        begin();wait(runtime,80);require(captures==0,"Unconfigured service recorded audio");settings.configured=true;microphone=false;
         begin();require(runtime.window()&&text(runtime.window())==L"No test microphone"&&captures==0,"Microphone gate");
         microphone=true;begin();pump(runtime,[&]{return recording.load();});HWND window=runtime.window();
         require((GetWindowLongPtrW(window,GWL_EXSTYLE)&WS_EX_NOACTIVATE)&&!GetWindow(window,GW_CHILD),"Widget has focusable controls");
-        RECT rect{};GetClientRect(window,&rect);require(rect.right<=112&&rect.bottom<=112,"Widget is not compact");
+        RECT rect{};pump(runtime,[&]{return text(window)==L"语音输入";});
+        GetClientRect(window,&rect);require(rect.right==MulDiv(360,GetDpiForWindow(window),96)&&rect.bottom<=112,"Live transcript did not expand the widget");
+        require(frames>0&&recognitions==0,"Audio was not sent while holding the shortcut");
         if(interactive)require(GetForegroundWindow()==editor&&GetFocus()==edit,"Widget stole input focus");
-        auto count=captures.load();begin();wait(runtime,100);require(captures==count&&recognitions==0,"Hold repeated or recognized before release");save(window,output/"recording.png");
+        auto count=captures.load();begin();wait(runtime,100);require(captures==count&&recognitions==0,"Hold repeated or finalized before release");save(window,output/"recording.png");
         late=true;end();pump(runtime,[&]{return recognizing.load();});wait(runtime,80);require(copies==0,"Recognition delivered prematurely");save(window,output/"recognizing.png");late=false;
         pump(runtime,[&]{return !runtime.busy();});
         if(interactive){pump(runtime,[&]{return text(edit)==L"语音输入已接通。";});require(copies==0&&!IsWindowVisible(window),"Automatic insertion failed");SetWindowTextW(edit,L"");SendMessageW(edit,EM_SETREADONLY,TRUE,0);
@@ -105,13 +145,15 @@ int main(int argc,char** argv) {
         for(UINT dpi:{96u,120u,144u,192u}){RECT suggested{};SendMessageW(window,WM_DPICHANGED,MAKEWPARAM(dpi,dpi),reinterpret_cast<LPARAM>(&suggested));GetClientRect(window,&rect);
             require(rect.right==MulDiv(360,dpi,96)&&rect.bottom==MulDiv(56,dpi,96),"Toast DPI sizing");save(window,output/("toast-"+std::to_string(dpi)+".png"));}
         auto completed=recognitions.load();auto copy_count=copies;
-        begin();pump(runtime,[&]{return recording.load();});SendMessageW(host,kSpeechCancelMessage,0,0);pump(runtime,[&]{return !runtime.busy();});require(recognitions==completed&&copies==copy_count,"Cancellation uploaded audio");
-        begin();pump(runtime,[&]{return recording.load();});settings.enabled=false;pump(runtime,[&]{return !runtime.busy()&&!IsWindowVisible(window);});require(recognitions==completed,"Disable uploaded audio");
+        begin();pump(runtime,[&]{return recording.load();});SendMessageW(host,kSpeechCancelMessage,0,0);pump(runtime,[&]{return !runtime.busy();});require(recognitions==completed&&copies==copy_count,"Cancellation finalized or delivered audio");
+        begin();pump(runtime,[&]{return recording.load();});settings.enabled=false;pump(runtime,[&]{return !runtime.busy()&&!IsWindowVisible(window);});require(recognitions==completed,"Disable finalized audio");
         settings.enabled=true;late=true;begin();pump(runtime,[&]{return recording.load();});end();pump(runtime,[&]{return recognizing.load();});settings.revision="rotated";
-        pump(runtime,[&]{return !runtime.busy()&&!IsWindowVisible(window);});require(copies==copy_count,"Credential rotation delivered late result");late=false;
+        pump(runtime,[&]{return !runtime.busy()&&!IsWindowVisible(window);});require(copies==copy_count,"Service revision delivered late result");late=false;
         begin();pump(runtime,[&]{return recording.load();});settings.shortcut="ctrl_alt_space";pump(runtime,[&]{return !runtime.busy();});require(!IsWindowVisible(window),"Shortcut change left recording open");
         begin();end();pump(runtime,[&]{return copies==copy_count+1;});require(!runtime.busy(),"Quick release never completed");copy_count=copies;
         empty=true;begin();pump(runtime,[&]{return recording.load();});end();pump(runtime,[&]{return !runtime.busy();});require(copies==copy_count&&text(window).find(L"没有识别到")!=std::wstring::npos,"Empty result overwrote clipboard");empty=false;
+        incomplete=true;begin();pump(runtime,[&]{return recording.load();});end();pump(runtime,[&]{return !runtime.busy();});
+        require(copies==copy_count&&text(window).find(L"识别未完成")!=std::wstring::npos,"Incomplete final result was delivered");incomplete=false;
         clipboard_busy=true;begin();pump(runtime,[&]{return recording.load();});end();wait(runtime,200);require(runtime.busy()&&copies==copy_count,"Busy clipboard lost result");clipboard_busy=false;
         pump(runtime,[&]{return copies==copy_count+1;});require(!runtime.busy(),"Clipboard retry did not complete");completed=recognitions.load();
         copy_count=copies;clipboard_busy=true;begin();pump(runtime,[&]{return recording.load();});end();
@@ -120,7 +162,7 @@ int main(int argc,char** argv) {
         clipboard_busy=false;SendMessageW(window,WM_LBUTTONUP,0,0);pump(runtime,[&]{return copies==copy_count+1;});require(!runtime.busy(),"Copy retry retained busy state");
         copy_count=copies;network_failure=true;begin();pump(runtime,[&]{return recording.load();});end();pump(runtime,[&]{return !runtime.busy();});
         require(copies==copy_count&&text(window).find(L"网络连接失败")!=std::wstring::npos,"Recognition failure overwrote clipboard");network_failure=false;completed=recognitions.load();
-        settings.enabled=false;credentials={};runtime.open(true);pump(runtime,[&]{return !runtime.busy()&&text(window).find(L"麦克风正常")!=std::wstring::npos;});require(recognitions==completed,"Microphone test uploaded audio");save(window,output/"microphone-test.png");
+        settings.enabled=false;runtime.open(true);pump(runtime,[&]{return !runtime.busy()&&text(window).find(L"麦克风正常")!=std::wstring::npos;});require(recognitions==completed,"Microphone test invoked recognition");save(window,output/"microphone-test.png");
         wait(runtime,3250);require(!IsWindowVisible(window),"Toast did not dismiss");
         // 先让编辑控件退出文本服务焦点，再销毁自有窗口，最后结束运行时和 COM。
         if(interactive){SetFocus(nullptr);wait(runtime,100);}

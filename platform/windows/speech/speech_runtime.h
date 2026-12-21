@@ -1,6 +1,6 @@
 #ifndef CORAL_PLATFORM_WINDOWS_SPEECH_SPEECH_RUNTIME_H_INCLUDED
 #define CORAL_PLATFORM_WINDOWS_SPEECH_SPEECH_RUNTIME_H_INCLUDED
-#include "coral/speech/tencent_recognizer.h"
+#include "coral/speech/streaming_recognizer.h"
 #include "microphone_capture.h"
 #include "test_environment.h"
 #include <functional>
@@ -36,14 +36,13 @@ struct SpeechServices {
     // 自动测试可禁止真实键盘注入，只检查隔离的剪贴板替身。
     bool enable_text_insertion = true;
     std::function<SpeechSettings()> settings;
-    std::function<TencentCredentials()> credentials;
-    // 测试可替换识别后端，默认使用真实腾讯云模块。
-    std::function<Result(const AudioClip&, const TencentCredentials&, const RequestControl&)> recognize;
+    // 未配置可用的网络后端时保持关闭快捷键，不获取麦克风权限。
+    OpenStreamingSession open_stream;
     // 测试替换剪贴板写入，隔离用户的真实剪贴板。
     std::function<bool(const std::wstring&)> copy_text;
     std::function<MicrophoneInfo()> microphone;
     std::function<CaptureResult(const std::atomic<bool>&, const std::atomic<bool>&, unsigned,
-        const std::function<void(CaptureProgress)>&)> capture;
+        const std::function<void(CaptureProgress)>&, const PcmFrameSink&)> capture;
 };
 class SpeechRuntime {
 public:
