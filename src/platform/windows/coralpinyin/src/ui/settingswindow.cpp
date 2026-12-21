@@ -4,7 +4,6 @@
 #include "coral/translation/shortcut.h"
 #include "coral/speech/shortcut.h"
 #include "speech_runtime.h"
-#include "speech_provider.h"
 #include "microphone_capture.h"
 #include "pch.h"
 #include "settingswindow.h"
@@ -146,7 +145,7 @@ namespace
 		ID_S_UMODE = 0x1500, ID_S_VMODE, ID_S_UHELP, ID_S_VHELP,
         ID_S_TRANSLATION, ID_S_KEYID, ID_S_SECRET, ID_S_SAVEKEY, ID_S_TARGET, ID_S_TRANSLATION_HELP, ID_S_PREDICTION, ID_S_SHORTCUT, ID_S_CANDIDATES,
 		// 关于页
-        ID_V_ENABLED = 0x1800, ID_V_SHORTCUT = 0x1804, ID_V_MIC,
+        ID_V_ENABLED = 0x1800, ID_V_KEYID, ID_V_SECRET, ID_V_SAVEKEY, ID_V_SHORTCUT, ID_V_MIC,
 		ID_AB_CHECKUPDATE = 0x1700, ID_AB_EULA, ID_AB_PRIVACY, ID_AB_AUTOCHECK,
 	};
 
@@ -3132,8 +3131,15 @@ void SettingsWindow::createSpeechPage()
     PageBuilder b(s_pages[index], g_layouts[index], bounds.right);
     b.header(NAV_TITLES[index], PAGE_DESCRIPTIONS[index]);
     b.section(L"语音输入");
-    b.row(L"启用语音输入", coral::speech::win32::provider_status().configured ? L"WPS 实时转写：按住说话时发送音频，松开后确认最终文字" : L"未配置授权语音服务，当前仅支持本地麦克风检测");
+    b.row(L"启用语音输入", L"按住快捷键录音，松开后整段识别；音频通过 HTTPS 发送至腾讯云");
     b.toggle(ID_V_ENABLED);
+    b.row(L"SecretId（AccessKey）", L"腾讯云语音识别凭据，仅在本机加密保存", true);
+    b.password(ID_V_KEYID, 430);
+    SendDlgItemMessageW(s_pages[index], ID_V_KEYID, EM_SETLIMITTEXT, 512, 0);
+    b.row(L"SecretKey", nullptr, true);
+    b.password(ID_V_SECRET, 330);
+    SendDlgItemMessageW(s_pages[index], ID_V_SECRET, EM_SETLIMITTEXT, 512, 0);
+    b.button(ID_V_SAVEKEY, L"保存凭据");
     b.section(L"唤起方式");
     b.row(L"语音输入快捷键", L"按下开始，松开结束；文字自动输入，无输入光标时复制并提示", true);
     HWND shortcut = b.combo(ID_V_SHORTCUT, 240, {});
@@ -3706,10 +3712,14 @@ void SettingsWindow::loadSpeechPage()
     HWND page = s_pages[(int)SettingsEnum::SettingType::speech];
     const bool enabled = sConfig->get_speech_enabled();
     SendMessageW(GetDlgItem(page, ID_V_ENABLED), BM_SETCHECK, enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+    const auto credentials = sConfig->get_speech_credentials();
+    SetWindowTextW(GetDlgItem(page, ID_V_KEYID), utf8ToWstr(credentials.first).c_str());
+    SetWindowTextW(GetDlgItem(page, ID_V_SECRET), utf8ToWstr(credentials.second).c_str());
     const auto shortcut = sConfig->get_speech_shortcut();
     for (std::size_t i = 0; i < coral::speech::kSpeechShortcuts.size(); ++i)
         if (shortcut == coral::speech::kSpeechShortcuts[i].value)
             SendMessageW(GetDlgItem(page, ID_V_SHORTCUT), CB_SETCURSEL, i, 0);
+    for (const auto id : {ID_V_KEYID, ID_V_SECRET, ID_V_SAVEKEY}) EnableWindow(GetDlgItem(page, id), enabled);
 }
 
 void SettingsWindow::onCommand(WPARAM wParam, LPARAM lParam)
@@ -3753,7 +3763,22 @@ void SettingsWindow::onCommand(WPARAM wParam, LPARAM lParam)
 	switch (id) {
     case ID_V_ENABLED:
         sConfig->set_speech_enabled(checked);
+        for (const auto control : {ID_V_KEYID, ID_V_SECRET, ID_V_SAVEKEY})
+            EnableWindow(GetDlgItem(s_pages[(int)SettingsEnum::SettingType::speech], control), checked);
         break;
+    case ID_V_SAVEKEY: {
+        wchar_t key[513]{}, secret[513]{};
+        HWND page = s_pages[(int)SettingsEnum::SettingType::speech];
+        GetWindowTextW(GetDlgItem(page, ID_V_KEYID), key, 513);
+        GetWindowTextW(GetDlgItem(page, ID_V_SECRET), secret, 513);
+        CString key_value(key), secret_value(secret);
+        key_value.Trim(); secret_value.Trim();
+        const bool saved = sConfig->set_speech_credentials(wstrToUtf8(key_value.GetString()), wstrToUtf8(secret_value.GetString()));
+        SecureZeroMemory(key, sizeof(key)); SecureZeroMemory(secret, sizeof(secret));
+        MessageBoxW(s_hwnd, saved ? L"语音输入凭据已保存。首次使用请确认腾讯云已开通语音识别服务。" :
+            L"保存失败，请完整填写 SecretId 与 SecretKey，或同时清空以删除。", L"语音输入", MB_OK | (saved ? MB_ICONINFORMATION : MB_ICONWARNING));
+        break;
+    }
     case ID_V_SHORTCUT:
         if (code == CBN_SELENDOK) {
             const auto selected = SendMessageW(GetDlgItem(s_pages[(int)SettingsEnum::SettingType::speech], ID_V_SHORTCUT), CB_GETCURSEL, 0, 0);

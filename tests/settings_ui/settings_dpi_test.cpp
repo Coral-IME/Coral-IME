@@ -190,7 +190,7 @@ void check_scale(HWND window, UINT dpi, const std::filesystem::path& output)
     require(GetDlgItem(speech, ID_V_ENABLED) && GetDlgItem(speech, ID_V_MIC),
         "Speech page missing");
     require(SendMessageW(GetDlgItem(speech, ID_V_ENABLED), BM_GETCHECK, 0, 0) == BST_UNCHECKED &&
-        !GetDlgItem(speech, 0x1801), "Speech must default off and have no legacy key fields");
+        !IsWindowEnabled(GetDlgItem(speech, ID_V_SECRET)), "Speech must default off");
     require(!GetDlgItem(speech, 0x1806) && IsWindowEnabled(GetDlgItem(speech, ID_V_SHORTCUT)),
         "Obsolete recording mode must not be exposed");
     require(SendMessageW(GetDlgItem(speech, ID_V_SHORTCUT), CB_GETCURSEL, 0, 0) == 0, "Wrong default speech shortcut");
@@ -387,11 +387,17 @@ void check_speech_settings(HWND window, const std::filesystem::path& output)
     require(!sConfig->get_speech_enabled() && !sConfig->get_speech_push_to_talk() &&
         sConfig->get_speech_shortcut() == "ctrl_win_shift", "Speech defaults");
     click(ID_V_ENABLED, true);
-    require(sConfig->get_speech_enabled(), "Speech toggle not applied");
-    require(!GetDlgItem(page, 0x1801) && !GetDlgItem(page, 0x1802) && !GetDlgItem(page, 0x1803),
-        "Removed provider credential controls are still present");
+    require(sConfig->get_speech_enabled() && IsWindowEnabled(GetDlgItem(page, ID_V_SECRET)), "Speech toggle not applied");
+    SetDlgItemTextW(page, ID_V_KEYID, L"speech-fixture-id");
+    SetDlgItemTextW(page, ID_V_SECRET, L"speech-fixture-secret");
+    click(ID_V_SAVEKEY);
+    const auto credentials = sConfig->get_speech_credentials();
+    require(credentials.first == "speech-fixture-id" && credentials.second == "speech-fixture-secret" &&
+        sConfig->get_speech_key_configured(), "Speech credentials did not round-trip through protection");
+    const auto revision = sConfig->get_speech_credential_revision();
     SharedMemoryConfig reader; require(reader.initialize(), "Cannot read speech preferences");
-    require(reader.getConfig("speechEnabled") == "true", "Speech enabled state not shared");
+    require(reader.getConfig("speechEnabled") == "true" && reader.getConfig("speechKeyConfigured") == "true" &&
+        reader.getConfig("speechCredentials").empty(), "Speech secrets leaked into shared settings");
     require(IsWindowEnabled(GetDlgItem(page, ID_V_SHORTCUT)), "Hold shortcut must remain configurable");
     sConfig->set_speech_push_to_talk(true);
     require(sConfig->get_speech_shortcut() == "ctrl_win", "Legacy hold shortcut was not preserved");
@@ -399,6 +405,11 @@ void check_speech_settings(HWND window, const std::filesystem::path& output)
     require(!sConfig->get_speech_push_to_talk() && sConfig->get_speech_shortcut() == "ctrl_alt_space",
         "Selecting a shortcut did not migrate the legacy mode");
     const auto scratch = std::filesystem::absolute(output / ("shortcut-" + std::to_string(GetCurrentProcessId())));
+    std::ifstream input(scratch / "settings.ini");
+    const std::string ini((std::istreambuf_iterator<char>(input)), {});
+    input.close();
+    require(ini.find("speech-fixture-id") == std::string::npos && ini.find("speech-fixture-secret") == std::string::npos &&
+        ini.find("speechCredentials") != std::string::npos, "Speech secrets were saved as plaintext");
     // 显式模拟不允许删除共享的扫描句柄，验证临时占用释放后原子替换能完成。
     HANDLE held = CreateFileW((scratch / "settings.ini").c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
         nullptr, OPEN_EXISTING, 0, nullptr);
@@ -417,8 +428,13 @@ void check_speech_settings(HWND window, const std::filesystem::path& output)
     SettingsWindow::loadSpeechPage();
     require(SendMessageW(GetDlgItem(page, ID_V_SHORTCUT), CB_GETCURSEL, 0, 0) == static_cast<LRESULT>(coral::speech::kSpeechShortcuts.size() - 1), "Speech shortcut readback");
     save_page(window, output / "speech-enabled-144.png");
+    SetDlgItemTextW(page, ID_V_SECRET, L""); click(ID_V_SAVEKEY);
+    require(sConfig->get_speech_credentials() == credentials && sConfig->get_speech_credential_revision() == revision,
+        "Incomplete credential update changed valid settings");
+    SetDlgItemTextW(page, ID_V_KEYID, L""); click(ID_V_SAVEKEY);
+    require(!sConfig->get_speech_key_configured() && sConfig->get_speech_credentials().first.empty(), "Speech credential removal");
     click(ID_V_ENABLED, false);
-    require(reader.getConfig("speechEnabled") == "false", "Speech disable did not propagate");
+    require(reader.getConfig("speechEnabled") == "false" && !IsWindowEnabled(GetDlgItem(page, ID_V_SECRET)), "Speech disable did not propagate");
 }
 
 void check_update_notice_window(const std::filesystem::path& output)

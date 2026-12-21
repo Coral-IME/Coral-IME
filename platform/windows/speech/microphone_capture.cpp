@@ -50,7 +50,7 @@ MicrophoneInfo query_microphone() {
     return {true, L"Windows 默认麦克风", L"可进行录音检测；点击后观察音量条。"};
 }
 CaptureResult capture_microphone(const std::atomic<bool>& stop, const std::atomic<bool>& cancelled,
-    unsigned max_seconds, const std::function<void(CaptureProgress)>& progress, const PcmFrameSink& sink) {
+    unsigned max_seconds, const std::function<void(CaptureProgress)>& progress) {
     CaptureResult result;
     result.audio.format = AudioFormat::kPcm;
     result.audio.sample_rate = 16000;
@@ -74,11 +74,9 @@ CaptureResult capture_microphone(const std::atomic<bool>& stop, const std::atomi
     if (waveInStart(wave.input) != MMSYSERR_NOERROR) { result.error = L"麦克风无法开始录音。"; return result; }
     const auto started = std::chrono::steady_clock::now();
     const std::size_t limit = std::size_t(max_seconds) * 32000;
-    std::size_t recorded_bytes = 0;
-    if (!sink) result.audio.bytes.reserve(limit);
+    result.audio.bytes.reserve(limit);
     auto append = [&](const WAVEHDR& header) {
-        if (cancelled.load() || result.failure != Failure::kNone) return;
-        const auto length = (std::min)(std::size_t(header.dwBytesRecorded), limit - recorded_bytes) & ~std::size_t(1);
+        const auto length = (std::min)(std::size_t(header.dwBytesRecorded), limit - result.audio.bytes.size()) & ~std::size_t(1);
         if (length > header.dwBufferLength) { result.error = L"录音设备返回无效数据。"; return; }
         double energy = 0;
         for (std::size_t pos = 0; pos < length; pos += 2) {
@@ -88,36 +86,32 @@ CaptureResult capture_microphone(const std::atomic<bool>& stop, const std::atomi
         }
         const unsigned level = length ? static_cast<unsigned>((std::min)(100.0, std::sqrt(energy / (length / 2)) / 32768.0 * 400)) : 0;
         result.peak_level = (std::max)(result.peak_level, level);
-        if (length && sink) {
-            result.failure = sink(reinterpret_cast<const std::uint8_t*>(header.lpData), length);
-            if (result.failure != Failure::kNone) return;
-        } else if (length) result.audio.bytes.insert(result.audio.bytes.end(), header.lpData, header.lpData + length);
-        recorded_bytes += length;
-        progress({static_cast<unsigned>(recorded_bytes / 32), level});
+        result.audio.bytes.insert(result.audio.bytes.end(), header.lpData, header.lpData + length);
+        progress({static_cast<unsigned>(result.audio.bytes.size() / 32), level});
     };
     std::size_t next = 0;
-    while (!stop.load() && !cancelled.load() && recorded_bytes < limit && result.failure == Failure::kNone &&
+    while (!stop.load() && !cancelled.load() && result.audio.bytes.size() < limit &&
         std::chrono::steady_clock::now() - started < std::chrono::seconds(max_seconds)) {
         if (WaitForSingleObject(wave.event, 50) == WAIT_FAILED) { result.error = L"读取麦克风数据失败。"; break; }
         for (std::size_t count = 0; count < wave.headers.size(); ++count) {
             auto& header = wave.headers[next];
             if (!(header.dwFlags & WHDR_DONE)) break;
             append(header);
-            if (!result.error.empty() || result.failure != Failure::kNone) break;
+            if (!result.error.empty()) break;
             header.dwBytesRecorded = 0;
             if (waveInAddBuffer(wave.input, &header, sizeof(header)) != MMSYSERR_NOERROR) {
                 result.error = L"录音设备已断开，请重新连接。"; break;
             }
             next = (next + 1) % wave.headers.size();
         }
-        if (!result.error.empty() || result.failure != Failure::kNone) break;
+        if (!result.error.empty()) break;
     }
     // reset 等待所有缓冲区返回，按提交顺序收取最后不足一帧的数据。
     if (waveInReset(wave.input) != MMSYSERR_NOERROR) result.error = L"麦克风停止录音失败。";
-    for (std::size_t count = 0; count < wave.headers.size() && result.error.empty() && result.failure == Failure::kNone; ++count)
+    for (std::size_t count = 0; count < wave.headers.size() && result.error.empty(); ++count)
         append(wave.headers[(next + count) % wave.headers.size()]);
     result.cancelled = cancelled.load();
-    if (!recorded_bytes && !result.cancelled && result.error.empty() && result.failure == Failure::kNone) result.error = L"没有收到录音数据，请检查麦克风权限。";
+    if (result.audio.bytes.empty() && !result.cancelled && result.error.empty()) result.error = L"没有收到录音数据，请检查麦克风权限。";
     if (result.cancelled || !result.error.empty()) result.audio.bytes.clear();
     return result;
 }

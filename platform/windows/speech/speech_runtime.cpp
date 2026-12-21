@@ -23,8 +23,8 @@ std::wstring wide(const std::string& text) {
 }
 std::wstring failure_text(const Result& result) {
     switch (result.failure) {
-    case Failure::kMissingCredentials: return L"WPS 语音服务尚未配置";
-    case Failure::kCredentials: return L"WPS 语音服务鉴权失败";
+    case Failure::kMissingCredentials: return L"请先在语音设置中保存凭据";
+    case Failure::kCredentials: return L"语音凭据验证失败，请检查设置";
     case Failure::kTimeout: return L"识别超时，请重新按住快捷键说话";
     case Failure::kNetwork: return L"网络连接失败，请稍后重试";
     case Failure::kInvalidAudio: return L"录音太短或无效，请重新说话";
@@ -91,7 +91,7 @@ public:
     ~Impl() { stop(); }
     bool start() {
         if (host_) return true;
-        if (!services_.settings || services_.instance_name.empty() ||
+        if (!services_.settings || !services_.credentials || services_.instance_name.empty() ||
             FindWindowExW(HWND_MESSAGE, nullptr, kSpeechHostClass, services_.instance_name.c_str())) return false;
         WNDCLASSW cls{};
         cls.hInstance = GetModuleHandleW(nullptr);
@@ -141,7 +141,7 @@ private:
     }
     void push_to_talk_begin() {
         refresh_settings();
-        if (!settings_.enabled || !settings_.configured || !services_.open_stream || running_ || inserting_) return;
+        if (!settings_.enabled || !settings_.configured || running_ || inserting_) return;
         testing_ = false;
         remember_target();
         begin();
@@ -165,7 +165,7 @@ private:
     void position_window() {
         MONITORINFO monitor{sizeof(monitor)};
         GetMonitorInfoW(MonitorFromWindow(target_ ? target_ : GetForegroundWindow(), MONITOR_DEFAULTTONEAREST), &monitor);
-        const int width = scaled((toast_ || !preview_.empty()) ? 360 : 56), height = scaled(56);
+        const int width = scaled(toast_ ? 360 : 56), height = scaled(56);
         SetWindowPos(window_, HWND_TOPMOST,
             monitor.rcWork.left + (monitor.rcWork.right - monitor.rcWork.left - width) / 2,
             monitor.rcWork.bottom - height - scaled(24), width, height, SWP_NOACTIVATE);
@@ -175,7 +175,6 @@ private:
     void show_widget(const std::wstring& status, bool toast) {
         if (!create_window()) return;
         toast_ = toast;
-        if (toast) preview_.clear();
         status_ = status;
         SetWindowTextW(window_, status.c_str());
         position_window();
@@ -198,11 +197,13 @@ private:
         clipboard_retry_ = false;
         clipboard_deadline_ = 0;
         pending_text_.clear();
-        preview_.clear();
-        { std::lock_guard<std::mutex> lock(result_mutex_); live_text_.clear(); }
         target_editable_ = false;
         job_revision_ = settings_.revision;
         job_shortcut_ = settings_.shortcut;
+        auto credentials = testing_ ? TencentCredentials{} : services_.credentials();
+        if (!testing_ && (credentials.secret_id.empty() || credentials.secret_key.empty())) {
+            notify(L"请先在语音设置中完整保存凭据"); return;
+        }
         const auto microphone = services_.microphone ? services_.microphone() : query_microphone();
         if (!microphone.available) { notify(microphone.message); return; }
         if (!create_window()) return;
@@ -210,67 +211,29 @@ private:
         level_ = 0;
         stage_ = Stage::kRecording;
         push_to_talk_active_ = !testing_;
-        show_widget(testing_ ? L"正在检测麦克风" : L"正在听，松开快捷键结束", false);
+        show_widget(testing_ ? L"正在检测麦克风" : L"正在录音，松开快捷键结束", false);
         running_ = true;
         const bool test = testing_;
         try {
-            worker_ = std::thread([this, test, target = target_, focus = target_focus_, thread = target_thread_] {
+            worker_ = std::thread([this, test, target = target_, focus = target_focus_, thread = target_thread_,
+                credentials = std::move(credentials)]() mutable {
                 Result recognized;
                 std::wstring error;
                 unsigned peak = 0;
                 bool editable = false;
                 try {
-                    TranscriptAccumulator transcript;
-                    std::mutex transcript_mutex;
-                    bool invalid_transcript = false;
-                    RequestControl control;
-                    control.cancelled = &cancelled_;
-                    std::unique_ptr<StreamingSession> session;
-                    if (!test) {
-                        // 回调可能来自网络线程；会话销毁前等待全部回调结束。
-                        session = services_.open_stream([&](const TranscriptUpdate& update) {
-                            if (cancelled_) return;
-                            std::lock_guard<std::mutex> transcript_lock(transcript_mutex);
-                            if (!transcript.apply(update)) { invalid_transcript = true; return; }
-                            std::lock_guard<std::mutex> lock(result_mutex_);
-                            live_text_ = wide(transcript.preview_text());
-                            // 小窗只显示最近一段，完整最终结果由会话单独保存。
-                            constexpr std::size_t preview_limit = 80;
-                            if (live_text_.size() > preview_limit) {
-                                std::size_t start = live_text_.size() - preview_limit;
-                                if (live_text_[start] >= 0xdc00 && live_text_[start] <= 0xdfff) ++start;
-                                live_text_ = L"…" + live_text_.substr(start);
-                            }
-                        }, control);
-                        if (!session) recognized.failure = Failure::kMissingCredentials;
-                    }
-                    if (test || session) {
-                        auto capture = services_.capture ? services_.capture : capture_microphone;
-                        PcmFrameSink sink;
-                        if (session) sink = [&](const std::uint8_t* data, std::size_t bytes) {
-                            return cancelled_ ? Failure::kCancelled : session->push_pcm(data, bytes);
-                        };
-                        auto captured = capture(stop_recording_, cancelled_, test ? 5 : kStreamingMaxSeconds,
-                            [this](CaptureProgress progress) { duration_ = progress.duration_ms; level_ = progress.level; }, sink);
-                        peak = captured.peak_level;
-                        error = std::move(captured.error);
-                        if (captured.cancelled || cancelled_) recognized.failure = Failure::kCancelled;
-                        else if (captured.failure != Failure::kNone) recognized.failure = captured.failure;
-                        else if (error.empty() && session) {
-                            stage_ = Stage::kRecognizing;
-                            recognized = session->finish(control);
-                        }
-                        if (session) {
-                            if (!recognized.ok() || !error.empty() || cancelled_) session->cancel();
-                            session.reset();
-                        }
-                        if (!test && recognized.ok()) {
-                            std::lock_guard<std::mutex> lock(transcript_mutex);
-                            if (invalid_transcript || !transcript.complete()) recognized.failure = Failure::kInvalidResponse;
-                            else recognized.text = transcript.final_text();
-                        }
-                    }
-                    if (!test && !cancelled_ && error.empty()) {
+                    auto capture = services_.capture ? services_.capture : capture_microphone;
+                    auto captured = capture(stop_recording_, cancelled_, test ? 5 : 60,
+                        [this](CaptureProgress progress) { duration_ = progress.duration_ms; level_ = progress.level; });
+                    peak = captured.peak_level;
+                    error = std::move(captured.error);
+                    if (captured.cancelled || cancelled_) recognized.failure = Failure::kCancelled;
+                    else if (error.empty() && !test) {
+                        stage_ = Stage::kRecognizing;
+                        RequestControl control;
+                        control.cancelled = &cancelled_;
+                        recognized = services_.recognize ? services_.recognize(captured.audio, credentials, control) :
+                            TencentRecognizer(credentials).recognize(captured.audio, control);
                         if (recognized.ok() && !recognized.text.empty() && !cancelled_ && services_.enable_text_insertion) {
                             const auto com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
                             if (SUCCEEDED(com)) {
@@ -283,6 +246,7 @@ private:
                         }
                     }
                 } catch (...) { recognized.failure = Failure::kInternal; }
+                if (!credentials.secret_key.empty()) SecureZeroMemory(credentials.secret_key.data(), credentials.secret_key.size());
                 {
                     std::lock_guard<std::mutex> lock(result_mutex_);
                     result_ = std::move(recognized);
@@ -305,7 +269,7 @@ private:
             // 已吞下的键继续吞掉其松开事件，避免中途改配置后弹出开始菜单。
         }
         settings_ = next;
-        if (services_.enable_keyboard && settings_.enabled && settings_.configured && services_.open_stream) start_keyboard();
+        if (services_.enable_keyboard && settings_.enabled && settings_.configured) start_keyboard();
         else stop_keyboard();
     }
     void tick() {
@@ -336,16 +300,10 @@ private:
         }
         if (inserting_) deliver();
         else if (running_ && window_ && !toast_) {
-            std::wstring latest;
-            { std::lock_guard<std::mutex> lock(result_mutex_); latest = live_text_; }
-            if (latest != preview_) {
-                const bool resized = latest.empty() != preview_.empty();
-                preview_ = std::move(latest);
-                if (resized) position_window();
+            if (stage_ == Stage::kRecognizing) {
+                status_ = L"正在识别";
+                SetWindowTextW(window_, status_.c_str());
             }
-            status_ = testing_ ? L"正在检测麦克风" :
-                stage_ == Stage::kRecognizing ? L"正在完成识别" : L"正在听，松开快捷键结束";
-            SetWindowTextW(window_, preview_.empty() ? status_.c_str() : preview_.c_str());
             InvalidateRect(window_, nullptr, FALSE);
         }
     }
@@ -405,7 +363,6 @@ private:
         clipboard_retry_ = false;
         clipboard_deadline_ = 0;
         pending_text_.clear();
-        preview_.clear();
         toast_deadline_ = 0;
         if (window_) ShowWindow(window_, SW_HIDE);
     }
@@ -413,7 +370,19 @@ private:
         RECT rect{}; GetClientRect(window_, &rect);
         HBRUSH background = CreateSolidBrush(RGB(35, 39, 47));
         FillRect(dc, &rect, background); DeleteObject(background);
-        auto draw_indicator = [&] {
+        if (toast_) {
+            HFONT font = CreateFontW(-scaled(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
+            const auto old = SelectObject(dc, font);
+            SetBkMode(dc, TRANSPARENT); SetTextColor(dc, RGB(250, 250, 250));
+            rect.left += scaled(16); rect.right -= scaled(16);
+            RECT measured = rect;
+            DrawTextW(dc, status_.c_str(), -1, &measured, DT_CENTER | DT_WORDBREAK | DT_CALCRECT);
+            rect.top = (std::max<LONG>)(scaled(6), (rect.bottom - measured.bottom) / 2);
+            rect.bottom -= scaled(6);
+            DrawTextW(dc, status_.c_str(), -1, &rect, DT_CENTER | DT_WORDBREAK | DT_END_ELLIPSIS);
+            SelectObject(dc, old); DeleteObject(font);
+        } else {
             HPEN pen = CreatePen(PS_SOLID, scaled(2), RGB(255, 141, 119));
             const auto old_pen = SelectObject(dc, pen);
             const auto old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
@@ -432,22 +401,7 @@ private:
                 RoundRect(dc, scaled(28 - width / 2), scaled(47), scaled(28 + width / 2), scaled(49), scaled(2), scaled(2));
             }
             SelectObject(dc, old_line); SelectObject(dc, old_dot); DeleteObject(dot);
-        };
-        if (toast_ || !preview_.empty()) {
-            if (!toast_) draw_indicator();
-            HFONT font = CreateFontW(-scaled(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
-            const auto old = SelectObject(dc, font);
-            SetBkMode(dc, TRANSPARENT); SetTextColor(dc, RGB(250, 250, 250));
-            rect.left += scaled(toast_ ? 16 : 56); rect.right -= scaled(16);
-            RECT measured = rect;
-            DrawTextW(dc, (preview_.empty() ? status_ : preview_).c_str(), -1, &measured, DT_CENTER | DT_WORDBREAK | DT_CALCRECT);
-            rect.top = (std::max<LONG>)(scaled(6), (rect.bottom - measured.bottom) / 2);
-            rect.bottom -= scaled(6);
-            const auto& display = preview_.empty() ? status_ : preview_;
-            DrawTextW(dc, display.c_str(), -1, &rect, DT_CENTER | DT_WORDBREAK | DT_END_ELLIPSIS);
-            SelectObject(dc, old); DeleteObject(font);
-        } else draw_indicator();
+        }
     }
     void start_keyboard() {
         if (keyboard_thread_.joinable()) return;
@@ -551,7 +505,7 @@ private:
     bool testing_ = false, inserting_ = false, toast_ = false;
     bool push_to_talk_active_ = false, clipboard_retry_ = false, copy_pending_ = false;
     ULONGLONG toast_deadline_ = 0, delivery_deadline_ = 0, clipboard_deadline_ = 0;
-    std::wstring status_, pending_text_, preview_;
+    std::wstring status_, pending_text_;
     std::string job_revision_, job_shortcut_;
     std::thread worker_;
     std::atomic<bool> running_{false}, done_{false}, stop_recording_{false}, cancelled_{false};
@@ -559,7 +513,7 @@ private:
     std::atomic<unsigned> duration_{0}, level_{0};
     std::mutex result_mutex_;
     Result result_;
-    std::wstring capture_error_, live_text_;
+    std::wstring capture_error_;
     unsigned peak_ = 0;
     bool target_editable_ = false;
     std::thread keyboard_thread_;

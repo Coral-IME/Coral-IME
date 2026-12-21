@@ -261,6 +261,9 @@ const std::unordered_map<std::string, SettingsConfig::ConfigItem>& SettingsConfi
         {"speechEnabled", ConfigItem("false", StoragePolicy::SHARED_MEMORY)},
         {"speechShortcut", ConfigItem("ctrl_win_shift", StoragePolicy::SHARED_MEMORY)},
         {"speechPushToTalk", ConfigItem("false", StoragePolicy::SHARED_MEMORY)},
+        {"speechCredentials", ConfigItem("", StoragePolicy::INI_ONLY)},
+        {"speechKeyConfigured", ConfigItem("false", StoragePolicy::SHARED_MEMORY)},
+        {"speechCredentialRevision", ConfigItem("", StoragePolicy::SHARED_MEMORY)},
 		{"isBraceFlipPageOpen", ConfigItem("false", StoragePolicy::SHARED_MEMORY)},
 		{"isCommaAndPeriodFlipPageOpen", ConfigItem("false", StoragePolicy::SHARED_MEMORY)},
 		{"isCharacterByCharacterParsingEnabled", ConfigItem("false", StoragePolicy::SHARED_MEMORY)},
@@ -750,6 +753,41 @@ void SettingsConfig::set_speech_shortcut(const std::string& value) {
 }
 bool SettingsConfig::get_speech_push_to_talk() const { return getValue<bool>("speechPushToTalk"); }
 void SettingsConfig::set_speech_push_to_talk(bool enabled) { setValue<bool>("speechPushToTalk", enabled); }
+bool SettingsConfig::get_speech_key_configured() const { return getValue<bool>("speechKeyConfigured"); }
+std::string SettingsConfig::get_speech_credential_revision() const { return getValue<std::string>("speechCredentialRevision"); }
+std::pair<std::string, std::string> SettingsConfig::get_speech_credentials() const {
+    std::string path;
+    { std::lock_guard<std::mutex> lock(m_mutex); path = m_iniFilePath; }
+    if (path.empty()) return {};
+    SettingsIniManager store(path);
+    std::pair<std::string, std::string> result;
+    coral::preferences::unprotect_credentials(store.getSettingsConfig<std::string>("speechCredentials", ""), result.first, result.second);
+    return result;
+}
+bool SettingsConfig::set_speech_credentials(const std::string& id, const std::string& secret) {
+    std::string encrypted;
+    if (!coral::preferences::protect_credentials(id, secret, encrypted)) return false;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_configStore) return false;
+    const std::string configured = encrypted.empty() ? "false" : "true";
+    const auto revision = std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
+    const auto update = [&](IniFileManager& ini) {
+        ini.setIniValue("settingsconfig", "speechCredentials", encrypted);
+        ini.setIniValue("settingsconfig", "speechKeyConfigured", configured);
+        ini.setIniValue("settingsconfig", "speechCredentialRevision", revision);
+    };
+    // 本地同值事务可有限重试，吸收文件扫描造成的短暂占用；成功后才发布就绪标记。
+    bool saved = false;
+    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+        if (m_configStore->updateAtomically(update, 250)) { saved = true; break; }
+        if (attempt < 2) std::this_thread::sleep_for(std::chrono::milliseconds(20 * (attempt + 1)));
+    }
+    if (!saved) return false;
+    if (m_sharedMemoryConfig) m_sharedMemoryConfig->setConfigs({
+        {"speechKeyConfigured", configured}, {"speechCredentialRevision", revision}});
+    return true;
+}
+
 bool SettingsConfig::getIsCommaAndPeriodFlipPageOpen() const
 {
 	return getValue<bool>("isCommaAndPeriodFlipPageOpen");

@@ -5,6 +5,7 @@
 | 工具 | 用途 |
 |---|---|
 | `coral_lm_probe` | 校验独立表面词模型与主词典身份，批量查询词元或多词元短语分数；见 [模型接口](../../docs/surface_language_model.md) |
+| `coral_speech_probe` | 腾讯云录音转文字联调工具，仅读取显式音频与环境凭据；见 [语音输入](../../docs/speech_input.md) |
 | `coral_lexicon_builder` | 从配套 CSV 生成 mainlexicon.coral/languagemodel.coral；也保留显式 marisa/dat 模式 |
 | `coral_bundle_decoder` | 解开 v2 词典包，安装端不依赖 Python |
 | `coral_engine_console` | 显式指定资源根目录的交互调试，使用独立用户目录与命名空间启动 |

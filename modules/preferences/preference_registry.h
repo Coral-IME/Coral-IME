@@ -178,6 +178,10 @@ public:
     void set_speech_shortcut(const std::string& value);
     bool get_speech_push_to_talk() const;
     void set_speech_push_to_talk(bool enabled);
+    std::pair<std::string, std::string> get_speech_credentials() const;
+    bool set_speech_credentials(const std::string& id, const std::string& secret);
+    bool get_speech_key_configured() const;
+    std::string get_speech_credential_revision() const;
 	bool getIsBraceFlipPageOpen() const;
 	bool getIsCommaAndPeriodFlipPageOpen() const;
 	void setSecondThirdCandidateKey(SecondThirdCandidateKeyType keyType);
