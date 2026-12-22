@@ -303,6 +303,8 @@ bool coral::phonetics::SyllableParser::get_parsed_result(PinyinParseContext& con
                 context.languageDecoder.rerank_segment(context.pinyin, context.sents);
 #endif
         }
+        if (success && !context.isDoublepinyin)
+            context.languageDecoder.add_phrase_alternative(context.sents, outputSentences);
 		if (success)
 			parse_post_middleware(context.sents, outputSentences, context.pinyin, context.mainType);
 	}

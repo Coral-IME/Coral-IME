@@ -89,6 +89,14 @@ namespace
         return !sequence.is_match_english_vocab_ && !sequence.is_fuzzy_match_ && !sequence.is_edit_corrected_;
     }
 
+    bool is_strict_primary_arc(const coral::phonetics::CandidateArc& arc) {
+        const auto& sequence = arc.data.pinyin_sequence();
+        return arc.data.phrase_id != kInvalidPhraseId && !sequence.is_fuzzy_match_ &&
+            sequence.sub_sequences_.empty() &&
+            std::none_of(sequence.sequences_.begin(), sequence.sequences_.end(),
+                [](std::string_view part) { return coral::phonetics::syntax::is_jian_pin(part); });
+    }
+
     bool is_normal_dictionary_arc(const coral::phonetics::CandidateArc& arc) {
         const auto& data = arc.data;
         if (!data.is_usable() || !data.dictionary_match || data.phrase_id == kExtendedMatchId ||
@@ -325,7 +333,7 @@ bool coral::phonetics::CandidateDecoder::init(const coral::phonetics::CandidateL
         terminal_shift = std::max(terminal_shift, terminal_arc_bonuses_[i]);
     }
 
-    // 全串精确命中词库时只组装词库候选，不构建语言模型启发值或搜索组句路径。
+    // 整词先按词库直出，仅在排序后需要补选时才构建搜索启发值。
     full_dictionary_hit_ = std::any_of(arcs.begin(), arcs.end(), [&](const auto& arc) {
         return is_full_dictionary_arc(arc, vertexCount - 1);
     });
@@ -352,6 +360,15 @@ bool coral::phonetics::CandidateDecoder::init(const coral::phonetics::CandidateL
         return true;
     }
 
+    prepare_search(terminal_shift);
+    return true;
+}
+
+void coral::phonetics::CandidateDecoder::prepare_search(double terminal_shift)
+{
+    const auto& arcs = lattice_->get_arc_array();
+    const int vertexCount = lattice_->get_vertex_count();
+    const auto& languageModel = *language_model_;
 	// A* 启发值来自与 FstDecoder::computeCsrHeuristic 相同的后向 DP：
 	// 自终点向前松弛得到 h[i]（到终点的可达下界）；混合检索额外纳入 bigram 最优权重。
 	// 权重取负得到非负步长，保证 h 可采纳，f = g + h 的展开顺序有效。
@@ -366,6 +383,7 @@ bool coral::phonetics::CandidateDecoder::init(const coral::phonetics::CandidateL
     }
 	can_reach_english_.assign(vertexCount, 0);
 	for (bool mixed : {false, true}) {
+        if (mixed && full_dictionary_hit_) break;
 		auto& heuristic = mixed ? mixed_heuristic_ : heuristic_;
 		heuristic.assign(vertexCount, kInf);
 		heuristic.back() = 0.0;
@@ -398,7 +416,6 @@ bool coral::phonetics::CandidateDecoder::init(const coral::phonetics::CandidateL
 			}
 		}
 	}
-	return true;
 }
 
 bool coral::phonetics::CandidateDecoder::collect_path_sentence(const int nodeIndex, coral::phonetics::ParseIntegers& pathArcs, std::string& sentence) const
@@ -675,6 +692,7 @@ bool coral::phonetics::CandidateDecoder::find_best_paths(
 			const bool english = data.pinyin_sequence().is_match_english_vocab_;
 			if (!requireEnglish && (english || data.english_context_only)) continue;
             if (normal_only && !is_normal_dictionary_arc(arc)) continue;
+            if (full_dictionary_hit_ && !is_strict_primary_arc(arc)) continue;
 
 #ifdef _MSC_VER
 			// 预取下一跳的一元记录，减少 FstDecoder 访问 uni 表的缓存缺失。
@@ -1070,6 +1088,57 @@ void coral::phonetics::CandidateDecoder::rerank_character_paths(
 }
 
 #endif
+
+void coral::phonetics::CandidateDecoder::add_phrase_alternative(
+    vector<CandidateResult>& items, ParseTextSet& seen)
+{
+    constexpr size_t kFullCandidateLimit = 5;
+    constexpr int kSearchLimit = 8;
+    if (!full_dictionary_hit_ || items.empty() || !language_model_->pair_bonus_model()) return;
+    const auto& leader = items.front();
+    const auto input = lattice_->input_pinyin();
+    const int length = static_cast<int>(input.size());
+    if (leader.is_corrected || leader.pinyin.size() < 3 ||
+        !align_han_cells(leader.sentence, leader.pinyin, input, 0, length)) return;
+
+    // 续接和逐段重排结束后再核对首选，用户自造词或简拼不触发补搜。
+    const auto& arcs = lattice_->get_arc_array();
+    const int end = lattice_->get_vertex_count() - 1;
+    const auto matches_leader = [&](int index) {
+        const auto& arc = arcs[index];
+        if (arc.data.phrase != leader.sentence || !is_full_dictionary_arc(arc, end) ||
+            !is_strict_primary_arc(arc)) return false;
+        const auto& parts = arc.data.pinyin_sequence().get_ui_show_pinyin_sequence();
+        return std::equal(parts.begin(), parts.end(), leader.pinyin.begin(), leader.pinyin.end());
+    };
+    if (std::none_of(edge_indices_.begin() + csr_offset_[0],
+            edge_indices_.begin() + csr_offset_[1], matches_leader)) return;
+
+    size_t insert_at = 0;
+    double lowest = leader.ordering_score();
+    while (insert_at < items.size()) {
+        const auto& item = items[insert_at];
+        if (item.is_corrected || !align_han_cells(item.sentence, item.pinyin, input, 0, length)) break;
+        lowest = std::min(lowest, item.ordering_score());
+        if (++insert_at >= kFullCandidateLimit) return;
+    }
+
+    // 补搜不写回纠错门控使用的最短路径代价，也不重新排列已有候选。
+    prepare_search(*std::max_element(terminal_arc_bonuses_.begin(), terminal_arc_bonuses_.end()));
+    vector<CandidateResult> paths;
+    Score ignored_cost = kMaxWeight;
+    find_best_paths(paths, kSearchLimit, ignored_cost, false, true);
+    for (auto& path : paths) {
+        if (path.ordering_score() <= leader.ordering_score()) break;
+        if (path.is_corrected || path.pinyin != leader.pinyin ||
+            !align_han_cells(path.sentence, path.pinyin, input, 0, length) ||
+            !seen.insert(path.sentence).second) continue;
+        path.learned_order_score = std::nextafter(lowest, -std::numeric_limits<double>::infinity());
+        items.insert(items.begin() + insert_at, std::move(path));
+        break;
+    }
+    recycle_solutions(paths);
+}
 
 bool coral::phonetics::CandidateDecoder::get_parsed_res(
 	vector<coral::phonetics::CandidateResult>& sents,

@@ -13,6 +13,48 @@ std::string_view word(uint32_t id) {
     switch (id) { case 12: return "甲"; case 13: return "乙"; case 14: return "丙";
         case 15: return "甲乙"; case 16: return "吧"; case 17: return "把"; case 18: return "已"; default: return "丁"; }
 }
+// “甲已丙”整词与“甲 + 乙 + 丙”同音。词对加分足以反超整词时也只能补到后面。
+void check_phrase_alternative(const coral::phonetics::ContextScorer& model, uint32_t whole_id,
+    float split_weight, bool expect_extra, bool fuzzy = false, double continuation = 0) {
+    using namespace coral::phonetics;
+    support::ParseArenaScope arena;
+    LexiconCatalog lexicon;
+    CandidateLattice lattice;
+    const std::string input = "jiayibing";
+    lattice.init_graph(4, input, lexicon);
+    const int offsets[] = {0, 3, 5, 9};
+    for (int i = 0; i < 4; ++i) lattice.set_input_offset(i, offsets[i]);
+    const auto add = [&](int from, int to, const ParseTextViews& parts, const char* text,
+                         uint32_t id, float weight) {
+        PhoneticSequence sequence(parts, {}, from, to, 3, false, false);
+        sequence.is_fuzzy_match_ = fuzzy && from == 1;
+        ParsePhrases phrases;
+        phrases.emplace_back(text, input.substr(offsets[from], offsets[to] - offsets[from]), weight, id, 0.f);
+        bool hit = false, english = false, span = false;
+        if (!lattice.process_phrases(phrases, sequence, lexicon, false, 25, 4,
+            false, {}, input, hit, english, span)) throw std::runtime_error("Cannot build phrase fixture");
+    };
+    add(0, 3, {"jia", "yi", "bing"}, "甲已丙", whole_id, -1.f);
+    add(0, 1, {"jia"}, "甲", 12, split_weight);
+    add(1, 2, {"yi"}, "乙", 13, split_weight);
+    add(2, 3, {"bing"}, "丙", 14, split_weight);
+    CandidateDecoder decoder;
+    vector<CandidateResult> items;
+    ParseTextSet seen;
+    Score cost = kMaxWeight;
+    if (!decoder.init(lattice, model) || !decoder.get_parsed_res(items, {}, seen, {}, cost) ||
+        items.size() != 2 || items.front().sentence != "甲已丙" || std::abs(cost - 1.f) > 1e-5)
+        throw std::runtime_error("Unexpected initial dictionary candidates");
+    items.front().continuation_bonus = continuation;
+    decoder.add_phrase_alternative(items, seen);
+    if (items.size() != (expect_extra ? 3u : 2u) || items.front().sentence != "甲已丙" ||
+        items.back().sentence != "甲" || seen.count("甲乙丙") != size_t(expect_extra))
+        throw std::runtime_error("Phrase alternative changed direct candidates");
+    if (expect_extra && (items[1].sentence != "甲乙丙" || items[1].pinyin != items[0].pinyin ||
+        !CandidateDecoder::comp(items[0], items[1])))
+        throw std::runtime_error("Unexpected phrase alternative rank or reading");
+}
+
 struct FirstScore {
     double probability;
     double bonus;
@@ -106,6 +148,12 @@ int main(int argc, char** argv) {
         std::filesystem::resize_file(dir / "startup.idx", 90);
         if (read_index() || cached != ordered || states.states.at(12) != a) return 36;
 #endif
+        check_phrase_alternative(model, 99, -1.f, true);
+        check_phrase_alternative(model, 99, -5.f, false);
+        check_phrase_alternative(model, kInvalidPhraseId, -1.f, false);
+        check_phrase_alternative(model, 99, -1.f, false, true);
+        check_phrase_alternative(model, 99, -1.f, false, false, 2.);
+        check_phrase_alternative(plain, 99, -.1f, false);
         std::mt19937 random(20261030);
         const auto expected_bonus = [](uint32_t previous, uint32_t next) {
             if (previous == 12 && next == 13) return 8.;
