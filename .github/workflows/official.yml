@@ -6,7 +6,7 @@ on:
       version:
         description: '四段程序版本；生成含正式词库的未签名测试包'
         type: string
-        default: '1.0.0.20'
+        default: '1.0.0.21'
         required: true
       create_draft:
         description: '成功后创建测试版 Release 草稿'
@@ -24,7 +24,7 @@ on:
       release_description:
         description: '官网及客户端显示的简短更新说明'
         type: string
-        default: '优化程序启动加载速度：安装时预生成并校验词库启动索引，启动时直接复用词库文本索引与词对状态缓存，设置页面改为首次访问时按需构建；正式版安装后通过服务在用户会话内静默预热输入法。索引缺失或校验失败时自动回退到原有加载路径。'
+        default: '本次完善连续全拼的上下文候选排序：整词命中时结合上屏前文调整同音候选，三音节以上整词命中后补入一条高分同音组句，连续全拼还可复用 GPT2 前文重排同音候选并限制首屏等待。新增全拼上屏前单字、双字局部改选，支持整句预览、逐步撤销和确认后学习。因本次包含 TSF 文本服务改动，安装更新后可能需要重启电脑才能生效。'
 
 permissions:
   contents: read
