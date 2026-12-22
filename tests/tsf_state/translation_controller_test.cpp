@@ -43,6 +43,42 @@ public:
     HRESULT clear_cache(coral::composition::SessionToken) override { return S_OK; }
 };
 
+class RepairSource final : public coral::text_service::CandidateProvider {
+public:
+    std::string condition, learned, reading;
+    int commits = 0;
+    HRESULT query(const coral::text_service::CandidateLookup& lookup,
+        coral::text_service::CandidateSnapshot& result) override
+    {
+        result.request_id = lookup.request_id;
+        condition = lookup.condition;
+        if (lookup.pinyin == "womenquchishuijiaoba") {
+            result.words = {u8"我们去吃睡觉吧", u8"我们"};
+            result.pinyins = {"wo'men'qu'chi'shui'jiao'ba", "wo'men"};
+        } else if (lookup.pinyin == "quchishuijiaoba") {
+            result.words = {u8"去吃睡觉吧"};
+            result.pinyins = {"qu'chi'shui'jiao'ba"};
+        } else if (lookup.pinyin == "shuijiao") {
+            result.words = {u8"睡觉", u8"水", u8"水煎", u8"水饺", u8"水饺", "ab"};
+            result.pinyins = {"shui'jiao", "shui", "shui'jian", "shui'jiao", "shui'jiao", "shui'jiao"};
+        } else if (lookup.pinyin == "ba") {
+            result.words = {u8"吧", u8"巴"};
+            result.pinyins = {"ba", "ba"};
+        } else if (lookup.pinyin == "jiao") return E_FAIL;
+        else if (lookup.pinyin == "ma") {
+            result.words = {u8"吗"}; result.pinyins = {"ma"};
+        }
+        return S_OK;
+    }
+    HRESULT remember_candidate(coral::composition::SessionToken, const std::string& spelling,
+        const std::string& word, std::uint32_t&) override {
+        ++commits; learned = word; reading = spelling; return S_OK;
+    }
+    bool apply_candidate_rule(coral::composition::SessionToken, const std::string&,
+        const std::string&, coral::CandidateAction, coral::LanguageVariant) override { return false; }
+    HRESULT clear_cache(coral::composition::SessionToken) override { return S_OK; }
+};
+
 class Sink final : public CandidateActionSink {
 public:
     coral::tsf::CandidateStateModel model;
@@ -129,6 +165,78 @@ void check_async(const coral::translation::Credentials* live_credentials)
     require(controller.selectCurrentCandidate(text) == 1 && !text.IsEmpty() && controller.takeVerbatimCommit(), "Async result cannot commit");
     require(source->remembered == 0 && sink.history.empty(), "Async translation entered pinyin learning");
     controller.Reset();
+}
+
+void check_repair()
+{
+    using namespace coral::composition;
+    require(std::is_sorted(std::begin(kFullPinyin), std::end(kFullPinyin)), "Syllable table out of order");
+    require(LocalRepair::aligned(L"xi'an", L"西安", L"xi'an") &&
+        !LocalRepair::aligned(L"x'ian", L"西安", L"xi'an") &&
+        !LocalRepair::aligned(L"wm", L"我们", L"w'm") &&
+        !LocalRepair::aligned(L"women", L"我A", L"wo'men") &&
+        !LocalRepair::aligned(L"women", L"我们", L"wo'min") &&
+        !LocalRepair::aligned(L"womenqu", L"我们", L"wo'men"), "Unsafe segment alignment");
+
+    auto source = std::make_shared<RepairSource>();
+    Sink sink;
+    CandidateController controller;
+    controller.setTextService(&sink);
+    controller.set_candidate_provider(source, 1, false);
+    auto config = std::make_shared<coral::tsf::ImeConfigSnapshot>(); config->revision = 1;
+    controller.setConfigSnapshot(config);
+    auto type = [&](const wchar_t* text) { for (wchar_t ch : std::wstring(text)) controller.addLetter(ch); };
+    type(L"womenquchishuijiaoba");
+    const auto original = controller.getPinyinHolder();
+    const auto id = sink.model.item(0)->id;
+    controller.enterCandidateExpand();
+    require(!controller.focus_repair(), "Expanded navigation was intercepted");
+    controller.collapseCandidateExpand();
+    controller.setUiLessMode(true);
+    require(!controller.can_repair(), "UI-less mode exposed repair");
+    controller.setUiLessMode(false);
+    require(controller.focus_repair() && controller.repair()->selected_reading() == L"ba", "Expected last syllable");
+    controller.move_repair(-1);
+    require(sink.model.empty() && !controller.modeHint().empty(), "Failed lookup left stale candidates");
+    require(controller.focus_repair() && source->condition == u8"我们去吃" &&
+        controller.repair()->selected_reading() == L"shui'jiao" && sink.model.size() == 1 &&
+        controller.getCandidateText(0) == L"水饺", "Double selection or candidate filtering failed");
+    CString text;
+    require(controller.selectCol(text, 0) == 0 && text.IsEmpty() &&
+        controller.getPinyinHolder() == L"我们去吃水饺吧" && controller.getCandidateText(0) == L"确认上屏" &&
+        !controller.choosing_repair(), "Replacement committed early");
+    require(controller.focus_repair(7) && source->condition == u8"我们去吃水饺" &&
+        !controller.focus_repair(8), "Click missed updated context or accepted stale position");
+    require(controller.selectCol(text, 0) == 0 && controller.getPinyinHolder() == L"我们去吃水饺巴", "Second repair failed");
+    require(controller.back() && controller.getPinyinHolder() == L"我们去吃水饺吧", "Undo lost first repair");
+    require(controller.focus_repair(1) && controller.cancel_repair() && !controller.choosing_repair() &&
+        controller.getPinyinHolder() == L"我们去吃水饺吧", "Cancel discarded preview");
+    require(controller.cancel_repair() && !controller.repair() && controller.getPinyinHolder() == original &&
+        sink.model.size() == 2 && sink.model.item(0)->id != id, "Original page not safely restored");
+    require(controller.selectCol(text, 1) == 0 && controller.focus_repair() &&
+        controller.focus_repair(4) && controller.focus_repair(4) && source->condition == u8"我们去吃",
+        "Selected prefix lost during repair");
+    require(controller.selectCol(text, 0) == 0 && controller.getPinyinHolder() == L"我们去吃水饺吧",
+        "Repair changed fixed prefix");
+    require(controller.selectCurrentCandidate(text) == 1 && text == L"我们去吃水饺吧" &&
+        !controller.repair() && !source->commits && sink.history.empty(), "Learned before document acknowledgement");
+    const auto commit = controller.prepare_commit();
+    require(controller.complete_commit(commit) && !controller.complete_commit(commit) && source->commits == 1 &&
+        source->learned == u8"我们去吃水饺吧" && source->reading == "wo'men'qu'chi'shui'jiao'ba" &&
+        sink.history.size() == 1, "Wrong or duplicate learning");
+    type(L"womenquchishuijiaoba");
+    require(controller.focus_repair() && controller.selectCol(text, 0) == 0, "Single character repair failed");
+    type(L"ma");
+    require(!controller.repair() && controller.selectCurrentCandidate(text) == 1 &&
+        text == L"我们去吃睡觉巴吗", "Continued typing lost preview");
+    controller.Reset();
+    require(!controller.can_repair() && source->commits == 1, "Reset leaked repair or learning");
+    type(L"womenquchishuijiaoba");
+    require(controller.focus_repair(), "Repair unavailable after reset");
+    controller.set_candidate_provider(nullptr, 0, false);
+    require(!controller.repair() && !controller.can_repair() && controller.getPinyinHolder() == original &&
+        sink.model.size() == 2 && source->commits == 1, "Disconnected provider left a stale repair");
+    std::cout << "[PASS] Local repair, cancellation, fixed prefix, learning and continuation\n";
 }
 
 void check_prediction()
@@ -357,6 +465,7 @@ int main(int argc, char** argv)
         }
         check_refinement();
         check_prediction();
+        check_repair();
         check_commit_acknowledgement();
         coral::tsf::ImeConfigSnapshot shortcuts;
         shortcuts.translation_enabled = true;

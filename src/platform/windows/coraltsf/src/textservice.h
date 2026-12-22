@@ -214,6 +214,7 @@ public:
 		const std::vector<std::uint32_t>& itemCenters);
 	void requestCandidatePrefetch();
 	void toggleCandidateExpansion();
+    void focus_repair(std::size_t position);
 	void selectCandidateByIndex(int index);
 	void selectCharacterFromWord(int characterIndex);
 

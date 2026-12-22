@@ -69,7 +69,7 @@ void InProcessCandidateWindow::hide()
 }
 
 bool InProcessCandidateWindow::present(const composition::CandidateRenderSnapshot& snapshot,
-	HWND owner, SelectHandler select, ToggleHandler toggle, PrefetchHandler prefetch)
+	HWND owner, SelectHandler select, ToggleHandler toggle, PrefetchHandler prefetch, RepairHandler repair)
 {
 	if (!ensureWindow(owner)) return false;
 	if (!snapshot.visible || (snapshot.candidates.empty() && snapshot.hint.empty()))
@@ -80,6 +80,7 @@ bool InProcessCandidateWindow::present(const composition::CandidateRenderSnapsho
 	m_select = std::move(select);
 	m_toggle = std::move(toggle);
 	m_prefetch = std::move(prefetch);
+    m_repair = std::move(repair);
 	m_view.update(m_window, snapshot);
 	const RECT anchor{ snapshot.anchorLeft, snapshot.anchorTop,
 		snapshot.anchorRight, snapshot.anchorBottom };
@@ -103,7 +104,13 @@ bool InProcessCandidateWindow::present(const composition::CandidateRenderSnapsho
 
 void InProcessCandidateWindow::onClick(POINT point)
 {
-	const RECT expand = m_view.expandRect();
+	const int position = m_view.repair_hit(point);
+    if (position >= 0) {
+        auto repair = m_repair;
+        if (repair) repair(static_cast<std::uint32_t>(position));
+        return;
+    }
+    const RECT expand = m_view.expandRect();
 	if (::PtInRect(&expand, point))
 	{
 		auto toggle = m_toggle;

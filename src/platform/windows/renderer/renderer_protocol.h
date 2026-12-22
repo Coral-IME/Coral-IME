@@ -11,7 +11,7 @@ namespace coral::renderer_ipc
 {
 
 constexpr std::uint32_t kFrameMagic = 0x524C5243; // "CRLR"
-constexpr std::uint16_t kSchemaVersion = 7;
+constexpr std::uint16_t kSchemaVersion = 8;
 constexpr std::uint32_t kMaxPayloadBytes = 1024 * 1024;
 constexpr std::uint32_t kMaxStringBytes = 64 * 1024;
 constexpr std::uint32_t kMaxCandidates = 600;

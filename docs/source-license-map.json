@@ -161,6 +161,8 @@
     "include/coral/composition/assist_mode.h",
     "include/coral/composition/composition_session.h",
     "include/coral/composition/composition_types.h",
+    "include/coral/composition/full_pinyin.h",
+    "include/coral/composition/local_repair.h",
     "include/coral/composition/prediction_context.h",
     "include/coral/composition/presentation_gateway.h",
     "include/coral/composition/session_port.h",

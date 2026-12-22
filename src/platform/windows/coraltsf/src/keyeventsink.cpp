@@ -1,5 +1,6 @@
 ﻿#include "pch.h"
 #include "keyeventsink.h"
+#include "candidatecontroller.h"
 #include "textservice.h"
 #include "editsession.h"
 #include <src/coreapi.h>
@@ -110,7 +111,8 @@ STDAPI CKeyEventSink::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lParam, B
     // 编辑、标点、快捷键及原样输出打断连续中文；候选选择键不打断。
     const bool modifier = wParam == VK_SHIFT || wParam == VK_CONTROL || wParam == VK_MENU ||
         wParam == VK_LSHIFT || wParam == VK_RSHIFT || wParam == VK_LCONTROL || wParam == VK_RCONTROL;
-    const bool break_prediction = wParam == VK_ESCAPE || wParam == VK_RETURN ||
+    const bool local_repair = m_pTextService->m_pCandidateDlg && m_pTextService->m_pCandidateDlg->repair();
+    const bool break_prediction = (!local_repair && (wParam == VK_ESCAPE || wParam == VK_RETURN)) ||
         (!m_pTextService->isCandidateVisibleForContext(pic) && !modifier &&
             ((wParam < 'A' || wParam > 'Z') || event.ctrl() || event.alt() || event.win())) ||
         (wParam >= VK_OEM_1 && wParam <= VK_OEM_3) || wParam == VK_OEM_COMMA ||

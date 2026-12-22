@@ -484,6 +484,12 @@ HRESULT CTextService::handleChinesePunctuation(WPARAM wParam)
 	return S_OK;
 }
 
+void CTextService::focus_repair(std::size_t position)
+{
+    if (m_pCandidateDlg && isCandidateVisiable() && (!m_pEditMgr || !m_pEditMgr->commit_pending()))
+        m_pCandidateDlg->focus_repair(position);
+}
+
 HRESULT CTextService::handleArrowKey(WPARAM wParam)
 {
 	if (isCandidateVisiable())
@@ -507,7 +513,8 @@ HRESULT CTextService::handleArrowKey(WPARAM wParam)
 				m_pCandidateDlg->prevRow();
 				return S_OK;
 			}
-			// 单行模式没有上一行；不能把 ↑ 当作 ←，否则会与候选导航语义冲突。
+            // 仅普通收起态使用上键，展开列表保留原来的逐行导航。
+            focus_repair(0);
 			return S_OK;
 		}
 
@@ -882,6 +889,45 @@ HRESULT CTextService::invokeKeyHandler(ITfContext* pContext, WPARAM wParam, LPAR
 {
 	m_pCandidateDlg->applyPinyinSettings();
     if (m_pCandidateDlg->is_translation_mode()) return handle_translation_key(wParam);
+    if (isCandidateVisiable() && m_pCandidateDlg->repair()) {
+        if (m_pEditMgr && m_pEditMgr->commit_pending()) return E_PENDING;
+        // 按住数字键不能在换字之后又自动确认整句。
+        const bool digit = (wParam >= '0' && wParam <= '9') || (wParam >= VK_NUMPAD0 && wParam <= VK_NUMPAD9);
+        if ((lParam & (1LL << 30)) && (digit || wParam == VK_UP)) return S_OK;
+        switch (wParam) {
+        case VK_UP:
+            focus_repair(0);
+            return S_OK;
+        case VK_LEFT:
+        case VK_RIGHT:
+            m_pCandidateDlg->move_repair(wParam == VK_LEFT ? -1 : 1);
+            return S_OK;
+        case VK_ESCAPE:
+        case VK_BACK:
+        case VK_DELETE:
+            m_pCandidateDlg->cancel_repair();
+            return S_OK;
+        case VK_HOME:
+        case VK_END:
+        case VK_DOWN:
+        case VK_PRIOR:
+        case VK_NEXT:
+            return S_OK;
+        case VK_SPACE:
+        case VK_RETURN:
+            return m_pCandidateDlg->choosing_repair() ? S_OK : commitCurrentCandidate();
+        default:
+            break;
+        }
+        if (!m_pKeyEventSink->isShiftDown()) {
+            if (wParam >= '0' && wParam <= '9')
+                return wParam == '0' ? S_OK : commitCandidateByVisualColumn(static_cast<int>(wParam - '1'));
+            if (wParam >= VK_NUMPAD0 && wParam <= VK_NUMPAD9)
+                return wParam == VK_NUMPAD0 ? S_OK : commitCandidateByVisualColumn(static_cast<int>(wParam - VK_NUMPAD1));
+        }
+        // 标点和继续打字沿用正常流程，不能把局部候选当成整句提交。
+        if (m_pCandidateDlg->choosing_repair()) m_pCandidateDlg->cancel_repair();
+    }
     if (m_configSnapshot->translation_shortcut_available() && isCandidateVisiable() &&
         wParam == m_configSnapshot->translation_shortcut_key && !m_pKeyEventSink->isShiftDown() &&
         !m_pKeyEventSink->isCtrlDown() && !m_pKeyEventSink->isAltDown() &&
@@ -1725,9 +1771,11 @@ void CTextService::applyKeyHandlingEffects(
 	else if (decision.fullWidthStateEffect == coral::tsf::FullWidthStateEffect::Clear)
 		contextInputState().fullWidthInChineseMode = false;
 
-	if (decision.inputHistoryEffect == coral::tsf::InputHistoryEffect::ReconcileBackspace)
+	if (decision.inputHistoryEffect == coral::tsf::InputHistoryEffect::ReconcileBackspace &&
+        !(m_pCandidateDlg && m_pCandidateDlg->repair()))
 		reconcileInputHistoryOnBackspace();
-	else if (decision.inputHistoryEffect == coral::tsf::InputHistoryEffect::Reset)
+	else if (decision.inputHistoryEffect == coral::tsf::InputHistoryEffect::Reset &&
+        !(m_pCandidateDlg && m_pCandidateDlg->repair()))
 		resetInput();
 
 	switch (decision.candidateSelectionEffect)
@@ -1995,6 +2043,7 @@ void CTextService::updateLanguageMode(ITfContext* pic, bool updateMode) // 切�
 // 		m_pEditMgr->insertText(m_clientId, isFullWidth() ? hlp::HalfToFull(selected_text) : selected_text);
 // 		hideCandidateDlg();
 		CString inputText;
+        if (m_pCandidateDlg->choosing_repair()) m_pCandidateDlg->cancel_repair();
 		m_pCandidateDlg->selectCol(inputText);
 		if (m_pEditMgr)
 		{
@@ -2891,7 +2940,7 @@ void CTextService::selectCandidateByIndex(int index)
 
 void CTextService::selectCharacterFromWord(int characterIndex)
 {
-	if (isCandidateVisiable() && (m_pCandidateDlg->isClipboardMode() || m_pCandidateDlg->is_translation_mode()))
+	if (isCandidateVisiable() && (m_pCandidateDlg->repair() || m_pCandidateDlg->isClipboardMode() || m_pCandidateDlg->is_translation_mode()))
 	{
         // 剪贴板翻页只由已配置的翻页键决策处理。
 		return;

@@ -277,6 +277,9 @@ void CandidateView::clear()
 	m_panel = {};
     m_hintRect = {};
     m_hintText.clear();
+    repair_button_ = {};
+    repair_cells_.clear();
+    repair_text_.clear();
 	m_contentRight = 0;
 	m_width = 0;
 	m_height = 0;
@@ -304,6 +307,9 @@ void CandidateView::update(HWND window, const composition::CandidateRenderSnapsh
 	const int previousHeight = m_height;
 	m_snapshot = snapshot;
     m_hintText = ToWide(snapshot.hint);
+    repair_button_ = {};
+    repair_cells_.clear();
+    repair_text_ = ToWide(snapshot.repair_text);
     m_hintRect = {};
 	m_dpi = canvas_dpi ? canvas_dpi : WindowDpi(window);
 	if (!m_dpi) m_dpi = 96;
@@ -330,6 +336,9 @@ void CandidateView::update(HWND window, const composition::CandidateRenderSnapsh
 	const int itemPadding = scaled(skin.itemPaddingX);
 	const int indexGap = list ? 0 : scaled(skin.indexGap);
 	const int panelWidth = scaled(list ? kListPanelWidth : skin.panelWidth);
+    const int cell_width = (std::max)(scaled(28), WordPixels(snapshot, m_dpi) + scaled(8));
+    const int per_line = (std::max)(1, (panelWidth - 2 * (paddingX + itemPadding)) / cell_width);
+    const int repair_height = (static_cast<int>(repair_text_.size()) + per_line - 1) / per_line * rowHeight;
 	// 两种模式下跨度都按折叠宽度度量，因此展开网格只拉伸、
 	// 在候选追加时保持稳定。
 	const int available = (std::max)(1, panelWidth - paddingX * 2 -
@@ -414,7 +423,7 @@ void CandidateView::update(HWND window, const composition::CandidateRenderSnapsh
 	const bool scrolls = rowCount() > m_visibleRows || snapshot.hasMore;
 	const int contentWidth = !snapshot.expanded ? available :
 		panelWidth - paddingX * 2 - (scrolls ? scaled(skin.scrollGutter) : 0);
-	const int panelHeight = paddingY * 2 + m_visibleRows * rowHeight + hintHeight;
+	const int panelHeight = paddingY * 2 + m_visibleRows * rowHeight + repair_height + hintHeight;
 
 	const float scale = static_cast<float>(m_dpi) / 96.0f;
 	float marginLeft = 0.0f;
@@ -435,11 +444,16 @@ void CandidateView::update(HWND window, const composition::CandidateRenderSnapsh
 	m_height = panelHeight + topMargin + static_cast<int>(std::ceil(marginBottom));
 
     if (hintHeight) m_hintRect = {m_panel.left + paddingX + itemPadding,
-        m_panel.top + paddingY + m_visibleRows * rowHeight + scaled(4),
+        m_panel.top + paddingY + m_visibleRows * rowHeight + repair_height + scaled(4),
         m_panel.right - paddingX - itemPadding, m_panel.bottom - paddingY - scaled(4)};
 	const int originX = m_panel.left + paddingX;
 	const int originY = m_panel.top + paddingY;
 	m_contentRight = originX + contentWidth;
+    for (int i = 0; i < static_cast<int>(repair_text_.size()); ++i) {
+        const int left = originX + itemPadding + (i % per_line) * cell_width;
+        const int top = originY + (m_visibleRows + i / per_line) * rowHeight;
+        repair_cells_.push_back({left, top, left + cell_width, top + rowHeight});
+    }
 	for (std::size_t i = 0; i < m_cells.size(); ++i)
 	{
 		Cell& cell = m_cells[i];
@@ -457,6 +471,14 @@ void CandidateView::update(HWND window, const composition::CandidateRenderSnapsh
 			right - itemPadding - (list ? scaled(kListBadgeWidth) : 0), top + rowHeight };
 		m_itemCenters.push_back(static_cast<std::uint32_t>((left + right) / 2));
 	}
+    // 只使用收起行的空隙，保持原有候选序号和命中区域不变。
+    if (snapshot.repair_available && !snapshot.expanded && !m_cells.empty()) {
+        const RECT toggle = expandRect();
+        const RECT button{toggle.left - scaled(30), toggle.top, toggle.left, toggle.bottom};
+        if (std::none_of(m_cells.begin(), m_cells.end(), [&](const Cell& cell) {
+                return cell.row == selectedRow() && cell.bounds.right > button.left;
+            })) repair_button_ = button;
+    }
 	buildBackground();
 
 	const bool animate = continuous && m_width == previousWidth && m_height == previousHeight &&
@@ -562,15 +584,23 @@ int CandidateView::hit(POINT point) const
 	return -1;
 }
 
+int CandidateView::repair_hit(POINT point) const
+{
+    if (::PtInRect(&repair_button_, point)) return 0;
+    for (std::size_t i = 0; i < repair_cells_.size(); ++i)
+        if (::PtInRect(&repair_cells_[i], point)) return static_cast<int>(i + 1);
+    return -1;
+}
+
 bool CandidateView::clickableAt(POINT point) const
 {
 	const RECT toggle = expandRect();
-	return hit(point) >= 0 || ::PtInRect(&toggle, point);
+	return repair_hit(point) >= 0 || hit(point) >= 0 || ::PtInRect(&toggle, point);
 }
 
 RECT CandidateView::expandRect() const
 {
-	if (::IsRectEmpty(&m_panel) || m_snapshot.expanded || m_snapshot.candidates.empty()) return {};
+	if (!repair_text_.empty() || ::IsRectEmpty(&m_panel) || m_snapshot.expanded || m_snapshot.candidates.empty()) return {};
 	const int size = scaled(m_skin.toggleSize);
 	const int right = m_panel.right - scaled(m_skin.paddingX);
 	const int top = m_panel.top + scaled(m_skin.paddingY) +
@@ -759,6 +789,16 @@ void CandidateView::draw(HDC dc, std::uint32_t* pixels) const
 		}
 	}
 	surface.resetClip();
+    const auto highlighted = [&](std::size_t i) {
+        return i >= m_snapshot.repair_start && i - m_snapshot.repair_start < m_snapshot.repair_length;
+    };
+    for (std::size_t i = 0; i < repair_cells_.size(); ++i) {
+        if (!highlighted(i)) continue;
+        RECT box = repair_cells_[i];
+        ::InflateRect(&box, 0, -insetY);
+        FillRoundRect(surface, ToRectF(box), itemRadius, backgroundColor(skin.selectedFill));
+        StrokeRoundRect(surface, ToRectF(box), itemRadius, hairline, skin.selectedIndex);
+    }
 
 	const RECT toggle = expandRect();
 	if (!::IsRectEmpty(&toggle))
@@ -867,6 +907,15 @@ void CandidateView::draw(HDC dc, std::uint32_t* pixels) const
 			Over(selected ? skin.selectedText : skin.text, backdrop(cell)), content);
 	}
     ::SelectClipRgn(dc, nullptr);
+    for (std::size_t i = 0; i < repair_cells_.size(); ++i) {
+        const auto color = highlighted(i) ? Over(skin.selectedText, Over(skin.selectedFill, skin.panel))
+                                          : Over(skin.text, skin.panel);
+        paintText(repair_text_.substr(i, 1), repair_cells_[i], kTextFormat | DT_CENTER, color, m_panel);
+    }
+    if (!::IsRectEmpty(&repair_button_)) {
+        ::SelectObject(dc, indexFont.get());
+        paintText(L"改", repair_button_, kTextFormat | DT_CENTER, Over(skin.index, skin.panel), m_panel);
+    }
     if (!m_hintText.empty()) {
         ::SelectObject(dc, indexFont.get());
         paintText(m_hintText, m_hintRect, DT_WORDBREAK | DT_NOPREFIX,

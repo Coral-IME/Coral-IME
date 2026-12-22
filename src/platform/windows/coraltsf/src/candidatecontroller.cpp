@@ -272,10 +272,19 @@ void CandidateController::set_candidate_provider(
 	std::shared_ptr<coral::text_service::CandidateProvider> source,
 	coral::composition::SessionToken session_id, bool traditional)
 {
-    if (m_source != source || m_sessionId != session_id || m_traditional != traditional) cancel_refinement();
+    const bool changed = m_source != source || m_sessionId != session_id || m_traditional != traditional;
+    const bool leaving_repair = changed && repair_.has_value();
+    if (changed) {
+        cancel_refinement();
+        restore_candidates();
+    }
 	m_source = std::move(source);
 	m_sessionId = session_id;
 	m_traditional = traditional;
+    if (leaving_repair) {
+        notifyComposition();
+        publishCandidates();
+    }
 }
 
 void CandidateController::setConfigSnapshot(
@@ -284,6 +293,8 @@ void CandidateController::setConfigSnapshot(
 	if (m_config && config && m_config->revision == config->revision)
 		return;
     cancel_refinement();
+    const bool was_repairing = repair_.has_value();
+    restore_candidates();
     const bool key_changed = m_config && config &&
         (m_config->translation_key_configured != config->translation_key_configured ||
          m_config->translation_credential_revision != config->translation_credential_revision ||
@@ -304,6 +315,7 @@ void CandidateController::setConfigSnapshot(
     }
     updateInputMode();
     if (prediction_changed && !m_unfinished.IsEmpty() && !is_translation_mode()) queryCandidates();
+    if (was_repairing) notifyComposition();
 	if (m_config)
 	{
 		m_candidates.setPageSize(static_cast<std::size_t>(
@@ -453,6 +465,7 @@ void CandidateController::updateInputMode()
 
 std::wstring_view CandidateController::modeHint() const {
     using coral::composition::SpecialMode;
+    if (repair_) return repair_hint_;
     if (is_translation_mode()) return translation_.hint();
     if (m_clipboardMode)
         return m_candidates.empty() ? std::wstring_view(L"剪贴板暂无内容，复制的文字会出现在这里") : std::wstring_view();
@@ -502,6 +515,127 @@ int CandidateController::consumedDoublepinyinLength(const CString& candidatePiny
 	return 0;
 }
 
+bool CandidateController::can_repair() const
+{
+    if (repair_ || !m_source || !m_sessionId || m_inputMode != InputMode::IM_Normal ||
+        m_cursor != m_unfinished.GetLength() ||
+        m_doublepinyin || m_uiLessMode || m_clipboardMode || is_translation_mode() ||
+        m_candidates.expanded() || m_compositionEditing || m_unfinished.IsEmpty()) return false;
+    const auto* item = m_candidates.item(m_candidates.selectedIndex());
+    return item && coral::composition::LocalRepair::aligned(
+        m_unfinished.GetString(), item->word(), item->pinyin);
+}
+
+bool CandidateController::focus_repair(std::size_t position)
+{
+    if (!repair_) {
+        if (position || !can_repair()) return false;
+        const auto* item = m_candidates.item(m_candidates.selectedIndex());
+        repair_.emplace(item->word(), item->pinyin);
+        before_repair_ = std::move(m_candidates);
+        m_candidates.setPageSize(before_repair_.pageSize());
+    }
+    if (!repair_->focus(position)) return false;
+    refresh_repair();
+    return true;
+}
+
+void CandidateController::move_repair(int direction)
+{
+    if (repair_ && repair_->move(direction)) refresh_repair();
+}
+
+bool CandidateController::cancel_repair()
+{
+    if (!repair_) return false;
+    if (!repair_->cancel()) {
+        restore_candidates();
+        notifyComposition();
+        publishCandidates();
+    } else refresh_repair();
+    return true;
+}
+
+void CandidateController::restore_candidates()
+{
+    if (!repair_) return;
+    repair_.reset();
+    repair_hint_.clear();
+    m_candidates = std::move(before_repair_);
+    before_repair_.reset();
+    m_candidates.renew_ids(++m_version);
+    m_isLoading = false;
+    m_visualRowStarts.clear();
+    m_itemCenters.clear();
+}
+
+void CandidateController::refresh_repair()
+{
+    cancel_refinement();
+    const auto version = ++m_version;
+    m_isLoading = false;
+    m_visualRowStarts.clear();
+    m_itemCenters.clear();
+    m_candidates.beginComposition(version);
+    std::vector<coral::tsf::CandidateStateItem> items;
+    if (!repair_->width()) {
+        // 逐字预览已经显示整句，候选行只保留提交操作。学习仍使用真实文字。
+        items.push_back({(version << 32) | 1, L"确认上屏", repair_->reading(), repair_->text()});
+        repair_hint_ = L"空格 上屏    ↑ 继续改选    Esc 撤销";
+    } else {
+        const auto reading = repair_->selected_reading();
+        coral::text_service::CandidateLookup query;
+        query.session_id = m_sessionId;
+        query.request_id = version;
+        query.page_size = 32;
+        if (m_config && m_config->smart_prediction) {
+            const auto context = coral::composition::prediction_context(
+                prediction_window_ == ::GetForegroundWindow() ? m_condition.GetString() : L"",
+                std::wstring(m_selectedWord.GetString()) + repair_->text().substr(0, repair_->start()));
+            query.condition = std::string(CW2A(context.c_str(), CP_UTF8));
+        }
+        query.mode = coral::composition::kModeQuanpin;
+        query.pinyin = std::string(CW2A(reading.c_str(), CP_UTF8));
+        query.pinyin.erase(std::remove(query.pinyin.begin(), query.pinyin.end(), '\''), query.pinyin.end());
+        const auto source = m_source;
+        coral::text_service::CandidateSnapshot snapshot;
+        const auto hr = source->query(query, snapshot);
+        if (!repair_ || version != m_version) return;
+        // 局部候选只采用当前页，避免用户准备按数字时被后台结果换位。
+        if (snapshot.refinement_pending) {
+            // 与普通候选一样在后台撤销，移动选区无需等待第二次管道往返。
+            std::lock_guard<std::mutex> lock(m_loaderMutex);
+            if (!m_stopLoader) {
+                LoadRequest cancel;
+                cancel.kind = LoadRequest::Kind::kCancelRefinement;
+                cancel.version = version;
+                cancel.query = query;
+                cancel.source = source;
+                m_pendingLoad = std::move(cancel);
+                m_loaderWake.notify_one();
+            }
+        }
+        if (hr == S_OK && snapshot.words.size() == snapshot.pinyins.size() &&
+            (!snapshot.request_id || snapshot.request_id == version)) {
+            for (size_t i = 0; i < snapshot.words.size() && items.size() < 5; ++i) {
+                auto candidate = CandidateItem((version << 32) | (items.size() + 1), snapshot, i);
+                if (!repair_->accepts(candidate.word(), candidate.pinyin) ||
+                    std::any_of(items.begin(), items.end(), [&](const auto& other) {
+                        return other.word() == candidate.word();
+                    })) continue;
+                items.push_back(std::move(candidate));
+            }
+        }
+        repair_hint_ = reading + (items.empty() ? L"  暂无同音候选" : L"  数字改选");
+        repair_hint_ += repair_->width() == 1 ? L"    ↑ 选双字" : L"    ↑ 选单字";
+        repair_hint_ += L"    ← → 移动    Esc 取消";
+    }
+    m_candidates.replace(std::move(items), false);
+    notifyComposition();
+    publishCandidates();
+}
+
+
 void CandidateController::addLetter(WCHAR letter)
 {
 	if (m_rawInput.GetLength() >= kMaxPinyinLength)
@@ -510,6 +644,14 @@ void CandidateController::addLetter(WCHAR letter)
 		m_rawInput.GetString() + m_rawInput.GetLength(), L'\'') >= kMaxSeparators)
 		return;
 	const int rawPosition = consumedRawLength() + m_cursor;
+    if (repair_) {
+        // 继续打字时保留已经确认的改选，作为本次组串的已选前缀。
+        if (repair_->modified()) {
+            m_selected.push_back({repair_->text().c_str(), repair_->reading().c_str(), m_unfinished.GetLength()});
+            m_cursor = 0;
+        }
+        restore_candidates();
+    }
 	m_rawInput.Insert(rawPosition, letter);
 	++m_cursor;
 	rebuildDerivedState();
@@ -519,6 +661,7 @@ void CandidateController::addLetter(WCHAR letter)
 
 bool CandidateController::back()
 {
+    if (cancel_repair()) return true;
 	if (m_clipboardMode)
 	{
 		exitClipboardMode();
@@ -552,6 +695,7 @@ bool CandidateController::back()
 
 bool CandidateController::removeNextLetter()
 {
+    if (cancel_repair()) return true;
 	if (m_cursor >= m_unfinished.GetLength())
 		return !m_rawInput.IsEmpty();
 	const int rawPosition = consumedRawLength() + m_cursor;
@@ -754,6 +898,7 @@ bool CandidateController::movePrevRow(bool toFirst)
 
 void CandidateController::enterCandidateExpand()
 {
+    if (repair_) return;
     cancel_refinement();
 	m_candidates.expand();
 	notifyPresentation();
@@ -788,7 +933,7 @@ CString CandidateController::getCandidateText(int index) const
 
 bool CandidateController::canDisableCandidate(int index) const
 {
-    if (is_translation_mode()) return false;
+    if (repair_ || is_translation_mode()) return false;
 	const auto* item = index < 0 ? nullptr : m_candidates.item(static_cast<std::size_t>(index));
 	return item && coral::CanDisableCandidate(std::string(CW2A(item->word().c_str(), CP_UTF8)));
 }
@@ -806,6 +951,11 @@ int CandidateController::selectCandidateByIndex(CString& text, int index)
 	const auto* candidate = m_candidates.item(static_cast<std::size_t>(index));
 	if (!candidate)
 		return 0;
+    if (choosing_repair()) {
+        if (repair_->replace(candidate->word(), candidate->pinyin)) refresh_repair();
+        text.Empty();
+        return 0;
+    }
     if (is_translation_mode()) {
         m_candidates.select(static_cast<std::size_t>(index));
         text = candidate->word().c_str();
@@ -859,6 +1009,11 @@ int CandidateController::selectCandidateByIndex(CString& text, int index)
 		return 0;
 	m_candidates.select(static_cast<std::size_t>(index));
 	m_selected.push_back({ candidate->word().c_str(), candidate->pinyin.c_str(), rawLength });
+    if (repair_) {
+        repair_.reset();
+        before_repair_.reset();
+        repair_hint_.clear();
+    }
 	rebuildDerivedState();
 	if (!withoutSeparators(m_unfinished).IsEmpty())
 	{
@@ -941,6 +1096,7 @@ coral::tsf::SegmentedComposition CandidateController::segmentedUnfinished() cons
 
 int CandidateController::compositionCursor() const
 {
+    if (repair_) return m_selectedWord.GetLength() + static_cast<int>(repair_->text().size());
     if (is_translation_mode()) return static_cast<int>(translation_.request().text.size());
 	const auto segmented = segmentedUnfinished();
 	const int cursor = std::clamp(m_cursor, 0, static_cast<int>(segmented.rawToDisplay.size()) - 1);
@@ -949,6 +1105,7 @@ int CandidateController::compositionCursor() const
 
 CString CandidateController::getPinyinHolder() const
 {
+    if (repair_) return m_selectedWord + repair_->text().c_str();
     if (is_translation_mode()) return translation_.request().text.c_str();
 	return m_selectedWord + segmentedUnfinished().text.c_str();
 }
@@ -986,6 +1143,7 @@ void CandidateController::notifyComposition()
 
 void CandidateController::queryCandidates()
 {
+    restore_candidates();
     cancel_refinement();
     if (prediction_window_ != ::GetForegroundWindow()) resetConditionWord();
 	coral::input_timing::Scope timing(L"tsf.query_candidates", m_version + 1);
@@ -1060,6 +1218,7 @@ void CandidateController::queryCandidates()
 
 void CandidateController::prefetchCandidates(bool force)
 {
+    if (repair_) return;
     if (is_translation_mode()) return;
 	if (m_clipboardMode)
 	{
@@ -1100,6 +1259,9 @@ void CandidateController::prefetchCandidates(bool force)
 void CandidateController::Reset()
 {
     ++commit_generation_;
+    repair_.reset();
+    before_repair_.reset();
+    repair_hint_.clear();
     cancel_refinement();
     cancel_translation_request();
     translation_.reset();
@@ -1161,7 +1323,7 @@ bool CandidateController::applyCandidateActionByIndex(
 	int index, coral::CandidateAction action)
 {
     cancel_refinement();
-	if (index < 0 || !m_source || !m_sessionId || m_clipboardMode || is_translation_mode() || index == m_clipboardEntryIndex)
+	if (repair_ || index < 0 || !m_source || !m_sessionId || m_clipboardMode || is_translation_mode() || index == m_clipboardEntryIndex)
 		return false;
 	const auto* candidate = m_candidates.item(static_cast<std::size_t>(index));
 	if (!candidate)
@@ -1183,6 +1345,7 @@ bool CandidateController::applyCandidateActionByIndex(
 
 void CandidateController::showAddPhraseByIndex(int index)
 {
+    if (repair_) return;
     if (is_translation_mode()) return;
 	if (m_inputMode != InputMode::IM_Normal)
 		return;
@@ -1289,7 +1452,7 @@ int CandidateController::clipboardScreenRows()
 bool CandidateController::begin_translation()
 {
     cancel_refinement();
-    if (!m_config || !m_config->translation_enabled || is_translation_mode() ||
+    if (repair_ || !m_config || !m_config->translation_enabled || is_translation_mode() ||
         m_clipboardMode || m_inputMode != InputMode::IM_Normal || m_rawInput.IsEmpty()) return false;
     const auto* candidate = m_candidates.item(m_candidates.selectedIndex());
     if (!candidate) return false;

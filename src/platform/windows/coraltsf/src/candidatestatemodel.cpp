@@ -57,6 +57,13 @@ void CandidateStateModel::beginComposition(std::uint64_t version)
 	m_version = version;
 }
 
+void CandidateStateModel::renew_ids(std::uint64_t version)
+{
+    m_version = version;
+    for (std::size_t i = 0; i < m_items.size(); ++i)
+        m_items[i].id = (version << 32) | (i + 1);
+}
+
 void CandidateStateModel::replace(std::vector<CandidateStateItem> items, bool hasMore)
 {
 	m_items = std::move(items);

@@ -349,7 +349,8 @@ void QueueAction(std::uint64_t clientId, coral::composition::RendererAction acti
 				queued.context.contextGeneration == action.context.contextGeneration;
 			}), queue.end());
 	}
-	const bool itemAction = action.type == coral::composition::RendererActionType::select_candidate ||
+	const bool itemAction = action.type == coral::composition::RendererActionType::EditSegment ||
+        action.type == coral::composition::RendererActionType::select_candidate ||
 		action.type == coral::composition::RendererActionType::PinCandidate ||
 		action.type == coral::composition::RendererActionType::DeleteCandidate ||
 		action.type == coral::composition::RendererActionType::AddPhrase;
@@ -833,7 +834,17 @@ LRESULT CALLBACK CandidateProc(HWND window, UINT message, WPARAM wParam, LPARAM 
 			return 0;
 		}
 		POINT point{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-		RECT expand = g_candidateView.expandRect();
+		const int repair = g_candidateView.repair_hit(point);
+        if (repair >= 0) {
+            coral::composition::RendererAction action;
+            action.type = coral::composition::RendererActionType::EditSegment;
+            action.context = g_presentedCandidate.context;
+            action.snapshotVersion = g_presentedCandidate.version;
+            action.candidateIndex = static_cast<std::uint32_t>(repair);
+            QueueAction(g_presentedCandidateClient, std::move(action));
+            return 0;
+        }
+        RECT expand = g_candidateView.expandRect();
 		if (::PtInRect(&expand, point))
 		{
 			RequestCandidateAction(coral::composition::RendererActionType::ToggleExpansion);
@@ -872,6 +883,7 @@ LRESULT CALLBACK CandidateProc(HWND window, UINT message, WPARAM wParam, LPARAM 
 		const int index = g_candidateView.hit({ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) });
 		// TrackPopupMenu 会派发可能替换此快照的嵌套消息。
 		const auto candidate = g_presentedCandidate;
+        if (!candidate.repair_text.empty()) return 0;
 		const std::uint64_t clientId = g_presentedCandidateClient;
 		if (index < 0 || static_cast<std::size_t>(index) >= candidate.candidates.size())
 			return 0;

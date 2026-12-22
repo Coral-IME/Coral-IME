@@ -50,6 +50,10 @@ struct CandidateRenderSnapshot
     bool letterSelection = false;
 	// 每行一个候选且无索引标签（剪贴板历史）。
 	bool listLayout = false;
+    bool repair_available = false;
+    std::string repair_text;
+    std::uint32_t repair_start = 0;
+    std::uint32_t repair_length = 0;
 };
 
 struct ToolbarRenderSnapshot
@@ -82,6 +86,7 @@ enum class RendererActionType : std::uint32_t
 	RequestPrefetch = 12,
 	CandidateLayout = 13,
 	OpenSettingsMenu = 14,
+    EditSegment = 15, // candidateIndex 为 0 表示进入，其他值为从 1 起的字位。
 };
 
 struct RendererAction

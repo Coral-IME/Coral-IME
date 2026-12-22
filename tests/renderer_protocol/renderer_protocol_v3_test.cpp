@@ -63,11 +63,29 @@ int main()
 	auto oldFrame = frame;
 	renderer_ipc::FrameHeader oldHeader;
 	std::memcpy(&oldHeader, oldFrame.data(), sizeof(oldHeader));
-	oldHeader.schemaVersion = 6;
+	oldHeader.schemaVersion = 7;
 	std::memcpy(oldFrame.data(), &oldHeader, sizeof(oldHeader));
 	assert(!renderer_ipc::DecodeMessage(oldFrame.data(), oldFrame.size(), decoded, error));
 
-	renderer_ipc::Message action;
+	source.candidate.repair_available = true;
+    assert(renderer_ipc::EncodeMessage(source, frame, error));
+    assert(renderer_ipc::DecodeMessage(frame.data(), frame.size(), decoded, error));
+    assert(decoded.candidate.repair_available);
+    source.candidate.repair_available = false;
+    source.candidate.repair_text = u8"去吃睡觉吧";
+    source.candidate.repair_start = 2;
+    source.candidate.repair_length = 2;
+    assert(renderer_ipc::EncodeMessage(source, frame, error));
+    assert(renderer_ipc::DecodeMessage(frame.data(), frame.size(), decoded, error));
+    assert(!decoded.candidate.repair_available && decoded.candidate.repair_text == source.candidate.repair_text);
+    assert(decoded.candidate.repair_start == 2 && decoded.candidate.repair_length == 2);
+    source.candidate.repair_length = 3;
+    assert(!renderer_ipc::EncodeMessage(source, frame, error));
+    source.candidate.repair_length = 2;
+    source.candidate.repair_start = 4;
+    assert(!renderer_ipc::EncodeMessage(source, frame, error));
+
+    renderer_ipc::Message action;
 	action.type = renderer_ipc::SessionOperation::PollAction;
 	action.clientId = 42;
 	action.rendererGeneration = 7;
@@ -93,5 +111,10 @@ int main()
 	assert(renderer_ipc::EncodeMessage(action, frame, error));
 	assert(renderer_ipc::DecodeMessage(frame.data(), frame.size(), decoded, error));
 	assert(decoded.action.type == composition::RendererActionType::OpenSettingsMenu);
-	return 0;
+	action.action.type = composition::RendererActionType::EditSegment;
+    action.action.candidateIndex = 4;
+    assert(renderer_ipc::EncodeMessage(action, frame, error));
+    assert(renderer_ipc::DecodeMessage(frame.data(), frame.size(), decoded, error));
+    assert(decoded.action.type == composition::RendererActionType::EditSegment && decoded.action.candidateIndex == 4);
+    return 0;
 }

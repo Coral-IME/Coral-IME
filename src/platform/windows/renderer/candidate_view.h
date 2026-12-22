@@ -142,6 +142,7 @@ public:
 	int hit(POINT point) const;
 	// 候选词条与展开按钮使用手型光标。
 	bool clickableAt(POINT point) const;
+    int repair_hit(POINT point) const;
 	RECT expandRect() const;
 	RECT scrollTrack() const;
 	RECT scrollThumb() const;
@@ -210,6 +211,9 @@ private:
 	RECT m_panel{};
     RECT m_hintRect{};
     std::wstring m_hintText;
+    RECT repair_button_{};
+    std::wstring repair_text_;
+    std::vector<RECT> repair_cells_;
 	int m_contentRight = 0;
 	int m_width = 0;
 	int m_height = 0;

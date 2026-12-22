@@ -8,6 +8,7 @@
 #include "doublepinyinconverter.h"
 #include "coral/composition/assist_hints.h"
 #include "coral/composition/prediction_context.h"
+#include "coral/composition/local_repair.h"
 #include "coral/translation/translation_client.h"
 
 #include <memory>
@@ -88,6 +89,13 @@ public:
 	bool isNoMoreData() const { return !m_candidates.hasMore(); }
 
     void set_translation_backend(coral::translation::Backend backend) { translation_backend_ = std::move(backend); }
+    bool can_repair() const;
+    bool focus_repair(std::size_t position = 0);
+    void move_repair(int direction);
+    bool cancel_repair();
+    bool choosing_repair() const { return repair_ && repair_->width(); }
+    const coral::composition::LocalRepair* repair() const { return repair_ ? &*repair_ : nullptr; }
+
     bool begin_translation();
     void exit_translation();
     void move_translation_selection(int delta);
@@ -161,6 +169,12 @@ private:
 	void enterClipboardMode();
 	bool appendClipboardPage();
 	void publishClipboardSelection();
+
+    std::optional<coral::composition::LocalRepair> repair_;
+    coral::tsf::CandidateStateModel before_repair_;
+    std::wstring repair_hint_;
+    void refresh_repair();
+    void restore_candidates();
 
     void start_translation_request();
     void cancel_translation_request();

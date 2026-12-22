@@ -245,6 +245,7 @@ private:
 				action.type == composition::RendererActionType::PinCandidate ||
 				action.type == composition::RendererActionType::DeleteCandidate ||
 				action.type == composition::RendererActionType::AddPhrase ||
+				action.type == composition::RendererActionType::EditSegment ||
 				action.type == composition::RendererActionType::ToggleExpansion ||
 				action.type == composition::RendererActionType::RequestPrefetch ||
 				action.type == composition::RendererActionType::CandidateLayout;
@@ -255,6 +256,8 @@ private:
 				const auto& snapshot = it->second;
 				if (snapshot.context.contextGeneration != action.context.contextGeneration)
 					return;
+				if (action.type == composition::RendererActionType::EditSegment &&
+                    (!snapshot.visible || action.snapshotVersion != snapshot.version)) return;
 				const bool itemAction = action.type == composition::RendererActionType::select_candidate ||
 					action.type == composition::RendererActionType::PinCandidate ||
 					action.type == composition::RendererActionType::DeleteCandidate ||

@@ -72,6 +72,14 @@ bool DecodeContext(Reader& reader, composition::RenderContextToken& context)
 		reader.read(context.contextGeneration);
 }
 
+bool ValidRepair(const composition::CandidateRenderSnapshot& value)
+{
+    // 可改选的汉字均为基本多文种平面内的三字节 UTF-8 字符。
+    const auto bytes = value.repair_text.size();
+    return bytes <= 90 * 3 && bytes % 3 == 0 && value.repair_length <= 2 &&
+        value.repair_start <= bytes / 3 && value.repair_length <= bytes / 3 - value.repair_start;
+}
+
 void EncodeCandidate(std::vector<std::uint8_t>& out, const composition::CandidateRenderSnapshot& value)
 {
 	EncodeContext(out, value.context);
@@ -91,6 +99,10 @@ void EncodeCandidate(std::vector<std::uint8_t>& out, const composition::Candidat
 	AppendString(out, value.skin);
 	AppendString(out, value.skinImage);
     AppendString(out, value.hint);
+    Append(out, static_cast<std::uint8_t>(value.repair_available));
+    AppendString(out, value.repair_text);
+    Append(out, value.repair_start);
+    Append(out, value.repair_length);
     Append(out, static_cast<std::uint8_t>(value.letterSelection));
 	Append(out, static_cast<std::uint8_t>(value.listLayout));
 	Append(out, static_cast<std::uint32_t>(value.candidates.size()));
@@ -105,7 +117,7 @@ void EncodeCandidate(std::vector<std::uint8_t>& out, const composition::Candidat
 
 bool DecodeCandidate(Reader& reader, composition::CandidateRenderSnapshot& value)
 {
-	std::uint8_t visible = 0, expanded = 0, hasMore = 0, letters = 0, list = 0;
+	std::uint8_t visible = 0, expanded = 0, hasMore = 0, letters = 0, list = 0, repair = 0;
 	std::uint32_t count = 0;
 	if (!DecodeContext(reader, value.context) || !reader.read(value.version) ||
 		!reader.read(visible) || !reader.read(value.anchorLeft) || !reader.read(value.anchorTop) ||
@@ -115,11 +127,14 @@ bool DecodeCandidate(Reader& reader, composition::CandidateRenderSnapshot& value
 		!reader.read(value.fontSize) || !reader.readString(value.fontName) ||
 		!reader.readString(value.theme) || !reader.readString(value.skin) ||
 		!reader.readString(value.skinImage) || !reader.readString(value.hint) ||
+        !reader.read(repair) || repair > 1 || !reader.readString(value.repair_text) ||
+        !reader.read(value.repair_start) || !reader.read(value.repair_length) || !ValidRepair(value) ||
         !reader.read(letters) || letters > 1 || !reader.read(list) || list > 1 ||
 		!reader.read(count) || count > kMaxCandidates)
 		return false;
 	value.letterSelection = letters != 0;
 	value.listLayout = list != 0;
+    value.repair_available = repair != 0;
 	value.visible = visible != 0;
 	value.expanded = expanded != 0;
 	value.hasMore = hasMore != 0;
@@ -184,9 +199,10 @@ void EncodeAction(std::vector<std::uint8_t>& out, const composition::RendererAct
 bool DecodeAction(Reader& reader, composition::RendererAction& value)
 {
 	std::uint32_t type = 0;
-	if (!reader.read(type) || type > static_cast<std::uint32_t>(composition::RendererActionType::OpenSettingsMenu) ||
+	if (!reader.read(type) || type > static_cast<std::uint32_t>(composition::RendererActionType::EditSegment) ||
 		!DecodeContext(reader, value.context) || !reader.read(value.snapshotVersion) ||
-		!reader.read(value.candidateId) || !reader.read(value.candidateIndex))
+		!reader.read(value.candidateId) || !reader.read(value.candidateIndex) ||
+        (type == static_cast<std::uint32_t>(composition::RendererActionType::EditSegment) && value.candidateIndex > 90))
 		return false;
 	std::uint32_t rowCount = 0;
 	if (!reader.read(rowCount) || rowCount > kMaxCandidates) return false;
@@ -225,7 +241,7 @@ bool EncodeMessage(const Message& message, std::vector<std::uint8_t>& frame, std
 			message.candidate.theme.size() > kMaxStringBytes ||
 			message.candidate.skin.size() > kMaxStringBytes ||
 			message.candidate.skinImage.size() > kMaxStringBytes ||
-            message.candidate.hint.size() > kMaxStringBytes)
+            message.candidate.hint.size() > kMaxStringBytes || !ValidRepair(message.candidate))
 		{
 			error = "candidate style string too large";
 			return false;

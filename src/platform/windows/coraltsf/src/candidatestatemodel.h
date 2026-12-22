@@ -40,6 +40,7 @@ class CandidateStateModel final
 public:
 	void reset();
 	void beginComposition(std::uint64_t version);
+    void renew_ids(std::uint64_t version);
 	void replace(std::vector<CandidateStateItem> items, bool hasMore);
 	void append(std::vector<CandidateStateItem> items, bool hasMore);
 

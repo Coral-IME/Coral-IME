@@ -207,6 +207,12 @@ void RendererCoordinator::publishCandidate(
 	render.hasMore = snapshot.hasMore;
     const auto& controller = context.candidateController();
     const auto hint = controller.modeHint();
+    render.repair_available = controller.can_repair();
+    if (const auto* repair = controller.repair()) {
+        render.repair_text = std::string(CW2A(repair->text().c_str(), CP_UTF8));
+        render.repair_start = static_cast<std::uint32_t>(repair->start());
+        render.repair_length = static_cast<std::uint32_t>(repair->width());
+    }
     if (!hint.empty()) render.hint = std::string(CW2A(std::wstring(hint).c_str(), CP_UTF8));
     render.listLayout = controller.isClipboardMode() || controller.is_translation_mode();
     render.letterSelection = !render.listLayout && controller.getInputMode() == InputMode::IM_VMode;
@@ -249,7 +255,15 @@ bool RendererCoordinator::presentInProcess(const ContextState& context,
 			onInProcessSelect(token, index, id);
 		},
 		[this, token]() { onInProcessToggle(token); },
-		[this, token]() { onInProcessPrefetch(token); }))
+		[this, token]() { onInProcessPrefetch(token); },
+        [this, context = snapshot.context, version = snapshot.version](std::uint32_t position) {
+            composition::RendererAction action;
+            action.type = composition::RendererActionType::EditSegment;
+            action.context = context;
+            action.snapshotVersion = version;
+            action.candidateIndex = position;
+            onAction(action);
+        }))
 	{
 		m_inProcessCandidate->hide();
 		return false;
@@ -337,6 +351,7 @@ void RendererCoordinator::onAction(const composition::RendererAction& action)
 		action.type == composition::RendererActionType::PinCandidate ||
 		action.type == composition::RendererActionType::DeleteCandidate ||
 		action.type == composition::RendererActionType::AddPhrase ||
+		action.type == composition::RendererActionType::EditSegment ||
 		action.type == composition::RendererActionType::ToggleExpansion ||
 		action.type == composition::RendererActionType::RequestPrefetch ||
 		action.type == composition::RendererActionType::CandidateLayout;
@@ -350,6 +365,8 @@ void RendererCoordinator::onAction(const composition::RendererAction& action)
 		if (candidateAction)
 		{
 			const CandidateSnapshot& snapshot = state->candidates();
+			if (action.type == composition::RendererActionType::EditSegment &&
+                    (!snapshot.visible || action.snapshotVersion != snapshot.version)) return;
 			const bool itemAction = action.type == composition::RendererActionType::select_candidate ||
 				action.type == composition::RendererActionType::PinCandidate ||
 				action.type == composition::RendererActionType::DeleteCandidate ||
@@ -394,7 +411,10 @@ void RendererCoordinator::onAction(const composition::RendererAction& action)
 		case composition::RendererActionType::AddPhrase:
 			owner->showAddPhraseByIndex(static_cast<int>(resolvedCandidateIndex));
 			break;
-		case composition::RendererActionType::ToggleExpansion:
+		case composition::RendererActionType::EditSegment:
+            owner->focus_repair(action.candidateIndex);
+            break;
+        case composition::RendererActionType::ToggleExpansion:
 			owner->toggleCandidateExpansion();
 			break;
 		case composition::RendererActionType::RequestPrefetch:

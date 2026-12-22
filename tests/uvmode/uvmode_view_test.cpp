@@ -55,6 +55,47 @@ int main(int argc, char** argv) {
     coral::win32::CandidateView view;
     view.update(window, snapshot);
     const int normalHeight = view.height();
+    const auto original = snapshot;
+    for (UINT dpi : {96u, 144u, 192u}) {
+        snapshot = original;
+        snapshot.repair_available = true;
+        view.update(window, snapshot, dpi);
+        const RECT toggle = view.expandRect();
+        const POINT entry{toggle.left - MulDiv(15, dpi, 96), (toggle.top + toggle.bottom) / 2};
+        CHECK(view.repair_hit(entry) == 0 && view.clickableAt(entry) && view.hit(entry) == -1);
+        snapshot.repair_available = false;
+        snapshot.repair_text = u8"我们去吃睡觉吧";
+        snapshot.repair_start = 4;
+        snapshot.repair_length = 2;
+        snapshot.candidates = {{2, u8"水饺", "shui'jiao"}, {3, u8"水胶", "shui'jiao"}};
+        snapshot.hint = u8"shui'jiao  数字改选    ↑ 选单字    ← → 移动    Esc 取消";
+        view.update(window, snapshot, dpi);
+        const auto hidden = view.expandRect();
+        CHECK(::IsRectEmpty(&hidden));
+        bool found[8]{};
+        const RECT panel = view.panelRect();
+        for (LONG y = panel.top; y < panel.bottom; y += 4)
+            for (LONG x = panel.left; x < panel.right; x += 4) {
+                const int pos = view.repair_hit({x, y});
+                if (pos < 0) continue;
+                CHECK(pos > 0 && pos <= 7 && view.clickableAt({x, y}) && view.hit({x, y}) == -1);
+                found[pos] = true;
+            }
+        for (int i = 1; i <= 7; ++i) CHECK(found[i]);
+        if (dpi == 144) CHECK(Save(view, std::filesystem::path(argv[1]) / "repair.bmp"));
+        snapshot.candidates = {{3, u8"确认上屏", "wo'men'qu'chi'shui'jiao'ba"}};
+        snapshot.repair_text = u8"我们去吃水饺吧";
+        snapshot.repair_length = 0;
+        snapshot.hint = u8"空格 上屏    ↑ 继续改选    Esc 撤销";
+        view.update(window, snapshot, dpi);
+        CHECK(view.repair_hit(entry) == -1 && view.hit({static_cast<LONG>(view.itemCenters()[0]), entry.y}) == 0);
+        if (dpi == 144) CHECK(Save(view, std::filesystem::path(argv[1]) / "repair-preview.bmp"));
+        snapshot.candidates.clear();
+        snapshot.repair_text = Utf8(std::wstring(45, L'字'));
+        view.update(window, snapshot, dpi);
+        CHECK(view.rowCount() == 0 && view.height() > panel.bottom - panel.top);
+    }
+    snapshot = original;
     snapshot.candidates = {{1, "u", "u"}};
     snapshot.hint = Utf8(specialModeHint(SpecialMode::Stroke, L"u", false));
     view.update(window, snapshot);
