@@ -1193,6 +1193,36 @@ bool coral::phonetics::CandidateDecoder::get_parsed_res(
 			sents.push_back(std::move(solution));
 			dedup.commit(probe, static_cast<int32_t>(sents.size()) - 1);
 		}
+        // 整词直出不扩展路径。此时 sents 与 picked 一一对应，按加分前的首选确定音节切分。
+        if (full_dictionary_hit_ && condition_id_ != kInvalidPhraseId && condition_influence_ > 0 &&
+            sents.size() > 1 && lattice_->input_pinyin().size() > 1) {
+            const auto* pairs = language_model_->pair_bonus_model();
+            const auto previous = pairs ? language_model_->pair_bonus_state(condition_id_) : 0;
+            if (previous) {
+                const auto input = lattice_->input_pinyin();
+                const auto leader = std::min_element(sents.begin(), sents.end(), comp);
+                const auto eligible = [&](size_t index) {
+                    const auto& item = sents[index];
+                    const auto& arc = arcs[directs[picked[index]].arcIndex];
+                    const auto& sequence = arc.data.pinyin_sequence();
+                    return arc.data.phrase_id != kInvalidPhraseId && is_full_dictionary_arc(arc, vertexCount - 1) &&
+                        item.pinyin == leader->pinyin && sequence.sub_sequences_.empty() &&
+                        std::none_of(sequence.sequences_.begin(), sequence.sequences_.end(),
+                            [](std::string_view s) { return coral::phonetics::syntax::is_jian_pin(s); }) &&
+                        align_han_cells(item.sentence, item.pinyin, input, 0, static_cast<int>(input.size()));
+                };
+                if (eligible(static_cast<size_t>(leader - sents.begin()))) {
+                    const double scale = condition_influence_ / (1.0 + input.size());
+                    for (size_t i = 0; i < sents.size(); ++i) {
+                        if (!eligible(i)) continue;
+                        auto& item = sents[i];
+                        const double reward = pairs->bonus(previous, pairs->word_state(item.sentence));
+                        // 与后续整词续接取较大值，保留词频原分和纠错门控代价。
+                        item.continuation_bonus = std::max(item.continuation_bonus, scale * reward);
+                    }
+                }
+            }
+        }
         coral::composition::ComposedCandidateCapacity composed_capacity;
         const CandidateResult* first_composed = nullptr;
         for (const auto& path : pathSolutions) {

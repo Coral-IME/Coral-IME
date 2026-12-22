@@ -11,10 +11,16 @@ namespace {
 struct Edge { int from, to; uint32_t id; float weight; };
 std::string_view word(uint32_t id) {
     switch (id) { case 12: return "甲"; case 13: return "乙"; case 14: return "丙";
-        case 15: return "甲乙"; case 16: return "吧"; case 17: return "把"; default: return "丁"; }
+        case 15: return "甲乙"; case 16: return "吧"; case 17: return "把"; case 18: return "已"; default: return "丁"; }
 }
+struct FirstScore {
+    double probability;
+    double bonus;
+    size_t count;
+};
 double decode(const std::vector<Edge>& edges, int length, uint32_t condition, float influence,
-    const coral::phonetics::ContextScorer& model, std::string* first = nullptr, std::string_view input_text = {}) {
+    const coral::phonetics::ContextScorer& model, std::string* first = nullptr, std::string_view input_text = {},
+    FirstScore* score = nullptr) {
     using namespace coral::phonetics;
     support::ParseArenaScope arena;
     LexiconCatalog lexicon;
@@ -42,6 +48,7 @@ double decode(const std::vector<Edge>& edges, int length, uint32_t condition, fl
     float cost = kMaxWeight;
     if (!decoder.get_parsed_res(results, {}, seen, {}, cost)) throw std::runtime_error("No bonus path");
     if (first) *first = results.front().sentence;
+    if (score) *score = {results.front().probability, results.front().continuation_bonus, results.size()};
     return cost;
 }
 }
@@ -150,10 +157,32 @@ int main(int argc, char** argv) {
         const auto terminal_cost=decode({{0,1,12,-1.f},{1,2,13,-1.f},
             {2,4,16,-.8f},{2,4,17,-.1f}},4,kInvalidPhraseId,1.f,model,&terminal_first,"aaba");
         if (terminal_first!="甲乙吧" || std::abs(terminal_cost+6.2)>1e-4) return 19;
-        // 整词内部不拆分计奖；完整词库候选继续由基础权重决定。
+        // 单字母输入不参与整词外部奖励。
         std::string first;
         decode({{0,1,12,-.1f},{0,1,13,-2.f}},1,12,1.f,model,&first);
         if (first != "甲") return 10;
+        // 上屏“甲”再打 yi，已有同音词“乙”可凭外部奖励胜出。强势拆分路径不得混入。
+        const std::vector<Edge> direct = {{0,2,18,-.1f},{0,2,13,-2.f},{0,1,12,-.1f},{1,2,13,-.1f}};
+        FirstScore score{};
+        const auto cost = decode(direct,2,12,.7f,model,&first,"yi",&score);
+        if (first != "乙" || score.count != 3 || std::abs(cost-.1) > 1e-5 ||
+            std::abs(score.probability + 2./3) > 1e-5 || std::abs(score.bonus-5.6/3) > 1e-5)
+            throw std::runtime_error("Direct homophone context or dictionary-only path mismatch");
+        // 弱条件不足以跨过分差，关闭条件或缺少词对表时保持原有词序。
+        for (float influence : {0.f, .2f}) {
+            decode(direct,2,12,influence,model,&first,"yi");
+            if (first != "已") return 40;
+        }
+        decode(direct,2,12,.7f,plain,&first,"yi");
+        if (first != "已") return 41;
+        // 词表包含句首到“乙”的奖励；未知上文和空上文均不能退回句首奖励。
+        for (uint32_t condition : {kInvalidPhraseId, uint32_t{99}}) {
+            decode({{0,2,18,-.1f},{0,2,13,-.2f}},2,condition,1.f,model,&first,"yi");
+            if (first != "已") return 42;
+        }
+        // 多字母声母仍是简拼，不能仅用字母数判定全拼。
+        decode(direct,2,12,.7f,model,&first,"zh");
+        if (first != "已") return 43;
         std::cout << "180 exhaustive DAG checks, empty-table replay, dictionary replacement and reload checks passed\n";
         return 0;
     } catch (const std::exception& failure) { std::cerr << failure.what(); return 1; }
