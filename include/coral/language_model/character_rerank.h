@@ -16,6 +16,7 @@ struct CharacterRerankInput {
     std::vector<std::string> texts;
     std::vector<double> scores;
     std::shared_ptr<SentenceSearch> sentence;
+    bool segment = false;
 };
 using CharacterRerankBatch = std::vector<CharacterRerankInput>;
 
@@ -30,7 +31,7 @@ public:
     bool replayed_all() const;
     static bool score(std::shared_ptr<const CharacterModel> model, std::string_view context,
         const std::vector<std::string_view>& texts, std::vector<double>& scores,
-        std::shared_ptr<SentenceSearch> sentence = {});
+        std::shared_ptr<SentenceSearch> sentence = {}, bool segment = false);
 private:
     CharacterRerankScope* previous_;
     CharacterRerankBatch* capture_ = nullptr;
@@ -40,8 +41,17 @@ private:
 };
 
 struct CharacterRerankTask {
+    void cancel() {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            cancelled = true;
+        }
+        ready.notify_all();
+    }
     std::atomic<bool> cancelled{false};
     std::mutex mutex;
+    std::condition_variable ready;
+    bool segment = false;
     bool finished = false;
     bool succeeded = false;
     CharacterRerankBatch batch;

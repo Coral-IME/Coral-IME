@@ -7,6 +7,7 @@
 #include "core_operations.h"
 #include "runtime_context.h"
 #include "mode_selection.h"
+#include <chrono>
 #include <limits>
 #include <mutex>
 #include <optional>
@@ -101,7 +102,11 @@ public:
         const bool valid = valid_text(condition) && valid_text(pinyin) && page_size > 0 && page_size <= kMaxPageSize &&
             offset >= 0 && offset <= std::numeric_limits<int>::max() - page_size &&
             (mode == kModeQuanpin || mode == kModeDoublepinyin);
-        return invoke(token, request_id, valid, [&](SessionState& state, SessionResult& result) {
+#if CORAL_ENABLE_CHARACTER_MODEL
+        std::shared_ptr<language_model::CharacterRerankTask> segment;
+        std::chrono::steady_clock::time_point deadline;
+#endif
+        auto baseline = invoke(token, request_id, valid, [&](SessionState& state, SessionResult& result) {
             state.refinement.reset();
 #if CORAL_ENABLE_CHARACTER_MODEL
             language_model::CharacterRerankBatch batch;
@@ -114,11 +119,39 @@ public:
                 auto next = std::make_unique<Refinement>();
                 next->query_request_id = request_id; next->condition = condition; next->pinyin = pinyin;
                 next->page_size = page_size; next->mode = mode; next->batch = std::move(batch);
+                if (next->batch.size() == 1 && next->batch.front().segment) {
+                    // 逐段候选只发布一次。工作线程立即开始，超时保留基础页，不再安排迟到的换位。
+                    deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(8);
+                    segment = reranker_.submit(std::move(next->batch));
+                    next->task = segment;
+                } else {
+                    result.value = kRefinementPending;
+                }
                 state.refinement = std::move(next);
-                result.value = kRefinementPending;
             }
 #endif
         });
+#if CORAL_ENABLE_CHARACTER_MODEL
+        if (baseline && segment) {
+            // 不占用全局解析锁等模型，允许其他会话、取消和新请求继续执行。
+            {
+                std::unique_lock<std::mutex> lock(segment->mutex);
+                if (!segment->ready.wait_until(lock, deadline, [&] {
+                        return segment->finished || segment->cancelled.load();
+                    })) segment->cancelled = true;
+            }
+            auto completed = invoke(token, request_id, true, [&](SessionState& state, SessionResult& result) {
+                if (!state.refinement || state.refinement->task != segment) return;
+                replay_refinement(state, result);
+            });
+            if (!completed) return completed;
+            if (completed.value == kRefinementReady) {
+                completed.value = 0;
+                return completed;
+            }
+        }
+#endif
+        return baseline;
     }
     SessionResult refine_candidates(SessionToken token, std::uint64_t request_id,
         std::uint64_t query_request_id, bool cancel) override
@@ -127,35 +160,14 @@ public:
 #if CORAL_ENABLE_CHARACTER_MODEL
             if (!state.refinement || state.refinement->query_request_id != query_request_id) return;
             if (cancel) { state.refinement.reset(); return; }
+            if (state.refinement->task && state.refinement->task->segment) return;
             auto& refinement = *state.refinement;
             if (!refinement.task) {
                 refinement.task = reranker_.submit(std::move(refinement.batch));
                 result.value = kRefinementPending;
                 return;
             }
-            auto task = refinement.task;
-            language_model::CharacterRerankBatch completed;
-            {
-                std::lock_guard<std::mutex> lock(task->mutex);
-                if (task->cancelled) { state.refinement.reset(); return; }
-                if (!task->finished) { result.value = kRefinementPending; return; }
-                if (!task->succeeded) { state.refinement.reset(); return; }
-                completed = std::move(task->batch);
-            }
-            // 已完成的分数只用于完全一致的候选输入；重建阶段绝不调用神经计算。
-            language_model::CharacterRerankScope replay(static_cast<const language_model::CharacterRerankBatch&>(completed));
-            coral::runtime::clear_parse_cache();
-            state.session.set_page_size(refinement.page_size);
-            auto output = state.session.query_page(refinement.condition, refinement.pinyin, 0, refinement.mode);
-            if (replay.replayed_all() && !output.candidates.empty()) {
-                result.output = std::move(output); result.value = kRefinementReady;
-            } else {
-                language_model::CharacterRerankBatch ignored;
-                language_model::CharacterRerankScope baseline(ignored);
-                coral::runtime::clear_parse_cache();
-                state.session.query_page(refinement.condition, refinement.pinyin, 0, refinement.mode);
-            }
-            state.refinement.reset();
+            replay_refinement(state, result);
 #endif
         }, !cancel);
     }
@@ -230,7 +242,7 @@ private:
         int page_size = 0, mode = 0;
         language_model::CharacterRerankBatch batch;
         std::shared_ptr<language_model::CharacterRerankTask> task;
-        ~Refinement() { if (task) task->cancelled = true; }
+        ~Refinement() { if (task) task->cancel(); }
 #endif
     };
     struct SessionState
@@ -239,6 +251,34 @@ private:
         std::optional<SessionSettings> settings;
         std::unique_ptr<Refinement> refinement;
     };
+#if CORAL_ENABLE_CHARACTER_MODEL
+    static void replay_refinement(SessionState& state, SessionResult& result)
+    {
+        auto& refinement = *state.refinement;
+        auto task = refinement.task;
+        language_model::CharacterRerankBatch completed;
+        {
+            std::lock_guard<std::mutex> lock(task->mutex);
+            if (!task->cancelled && !task->finished) { result.value = kRefinementPending; return; }
+            if (!task->cancelled && task->succeeded) completed = std::move(task->batch);
+        }
+        if (completed.empty()) { state.refinement.reset(); return; }
+        // 已完成的分数只用于完全一致的候选输入；重建阶段绝不调用神经计算。
+        language_model::CharacterRerankScope replay(static_cast<const language_model::CharacterRerankBatch&>(completed));
+        coral::runtime::clear_parse_cache();
+        state.session.set_page_size(refinement.page_size);
+        auto output = state.session.query_page(refinement.condition, refinement.pinyin, 0, refinement.mode);
+        if (replay.replayed_all() && !output.candidates.empty()) {
+            result.output = std::move(output); result.value = kRefinementReady;
+        } else {
+            language_model::CharacterRerankBatch ignored;
+            language_model::CharacterRerankScope baseline(ignored);
+            coral::runtime::clear_parse_cache();
+            state.session.query_page(refinement.condition, refinement.pinyin, 0, refinement.mode);
+        }
+        state.refinement.reset();
+    }
+#endif
     void invalidate_refinements() {
         for (auto& entry : sessions_) entry.second.refinement.reset();
     }

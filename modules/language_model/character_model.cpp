@@ -9,6 +9,7 @@
 #include <fstream>
 #include <functional>
 #include <limits>
+#include <mutex>
 #include <stdexcept>
 #include <unordered_map>
 #if defined(_M_X64) || defined(__SSE2__)
@@ -104,6 +105,10 @@ struct CharacterModel::Impl {
     std::vector<Layer> layers;
     std::unordered_map<uint32_t, uint32_t> tokens;
     State initial;
+    // 仅缓存当前模型最近一条有效前文。共享快照只读，候选树始终在请求私有副本上展开。
+    struct Prefix { std::vector<uint32_t> tokens; State state; };
+    mutable std::mutex prefix_mutex;
+    mutable std::shared_ptr<const Prefix> prefix;
 
     void norm(std::vector<float>& x, size_t g, size_t b) const {
         float mean = 0, variance = 0;
@@ -124,7 +129,7 @@ struct CharacterModel::Impl {
             y[i] = matrix_dot(matrix, i, x.data()) + weights[bias + i];
         return y;
     }
-    void advance(State& state, uint32_t token) const {
+    void advance(State& state, uint32_t token, bool project = true) const {
         if (state.length >= positions) throw std::runtime_error("character model context limit");
         std::vector<float> x(dimensions);
         for (size_t i = 0; i < dimensions; ++i)
@@ -162,6 +167,9 @@ struct CharacterModel::Impl {
             const auto contracted = linear(expanded, w.contract, w.contract_bias, dimensions);
             for (size_t i = 0; i < dimensions; ++i) x[i] += contracted[i];
         }
+        ++state.length;
+        // 中间字只构建注意力历史，最后一个字才需要下一字概率。
+        if (!project) return;
         norm(x, gamma, beta);
         state.next.resize(vocabulary);
         for (size_t i = 0; i < vocabulary; ++i)
@@ -171,7 +179,6 @@ struct CharacterModel::Impl {
         for (float value : state.next) total += std::exp(double(value - maximum));
         const double normalizer = maximum + std::log(total);
         for (float& value : state.next) value = float(value - normalizer);
-        ++state.length;
     }
 };
 
@@ -279,16 +286,33 @@ bool CharacterModel::score_candidates(std::string_view context, const std::vecto
     if (!impl_ || texts.size() > 128) return false;
     try {
         const auto& model = *impl_;
-        auto state = model.initial;
-        std::vector<uint32_t> scalars;
+        std::vector<uint32_t> scalars, history;
         if (!decode(context, scalars)) return false;
-        // 前文最多取末尾 32 字；超出词表时从后续合法字重新建立条件。
+        // 先截窗再处理未知字，窗口左移、回删或切换上文时绝不沿用不匹配的位置编码。
         const size_t begin = scalars.size() > 32 ? scalars.size() - 32 : 0;
         for (size_t i = begin; i < scalars.size(); ++i) {
-            if (cancelled && cancelled()) return false;
             const auto found = model.tokens.find(scalars[i]);
-            if (found == model.tokens.end()) state = model.initial;
-            else model.advance(state, found->second);
+            if (found == model.tokens.end()) history.clear();
+            else history.push_back(found->second);
+        }
+        std::shared_ptr<const Impl::Prefix> cached;
+        if (!history.empty()) {
+            std::lock_guard<std::mutex> lock(model.prefix_mutex);
+            cached = model.prefix;
+        }
+        const bool reuse = cached && cached->tokens.size() <= history.size() &&
+            std::equal(cached->tokens.begin(), cached->tokens.end(), history.begin());
+        auto state = reuse ? cached->state : model.initial;
+        const size_t consumed = reuse ? cached->tokens.size() : 0;
+        for (size_t i = consumed; i < history.size(); ++i) {
+            if (cancelled && cancelled()) return false;
+            model.advance(state, history[i], i + 1 == history.size());
+        }
+        if (consumed < history.size()) {
+            if (cancelled && cancelled()) return false;
+            auto next = std::make_shared<Impl::Prefix>(Impl::Prefix{std::move(history), state});
+            std::lock_guard<std::mutex> lock(model.prefix_mutex);
+            model.prefix = std::move(next);
         }
         struct Node { uint32_t token; std::vector<size_t> children, outputs; };
         std::vector<Node> nodes(1);

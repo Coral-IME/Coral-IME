@@ -128,11 +128,13 @@ def main():
         candidates = ['在再', '在在再', '再在', '在', '再再甲']
         for model in [source, quantized]:
             data = model.read_bytes()
-            request = ''.join(context+'\t'+'\t'.join(candidates)+'\n' for context in ['', '它在'])
+            # 重复、续写、回删、换前文、未知字截断和空条件都与无缓存的独立计算核对。
+            contexts = ['', '它在', '它在', '它在再', '它', '再甲', '再甲龘在', '在', '它龘', '']
+            request = ''.join(context+'\t'+'\t'.join(candidates)+'\n' for context in contexts)
             result = subprocess.run([probe,str(model),'--batch'],input=request,text=True,encoding='utf-8',capture_output=True)
             assert result.returncode == 0, result.stderr
             actual = [float(value) for line in result.stdout.splitlines() for value in line.split('\t')]
-            expected = [reference(data,context,candidate) for context in ['', '它在'] for candidate in candidates]
+            expected = [reference(data,context,candidate) for context in contexts for candidate in candidates]
             assert all(abs(a-b)<.0001 for a,b in zip(actual,expected)), (actual,expected)
             assert len(actual) == len(expected)
         valid = quantized.read_bytes()

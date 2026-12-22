@@ -296,8 +296,13 @@ bool coral::phonetics::SyllableParser::get_parsed_result(PinyinParseContext& con
 			}
 		}
 
-        if (!cached_condition_.empty())
+        if (!cached_condition_.empty()) {
             merge_continuations(context, outputSentences);
+#if CORAL_ENABLE_CHARACTER_MODEL
+            if (success)
+                context.languageDecoder.rerank_segment(context.pinyin, context.sents);
+#endif
+        }
 		if (success)
 			parse_post_middleware(context.sents, outputSentences, context.pinyin, context.mainType);
 	}
@@ -1097,7 +1102,8 @@ bool coral::phonetics::SyllableParser::parse_input(
             specialMode = static_cast<int>(coral::composition::specialMode(std::string_view(pystring),
                 asciiMode == 1, modeConfig.isUMode(), modeConfig.isVMode()));
         }
-        if (cached_special_mode_ != specialMode) {
+        if (cached_special_mode_ != specialMode || cached_double_pinyin_ != isDoublepinyin) {
+            cached_double_pinyin_ = isDoublepinyin;
             recycle_sents_cache();
             tail_exhausted_ = false;
             cached_special_mode_ = specialMode;
@@ -1158,7 +1164,7 @@ bool coral::phonetics::SyllableParser::parse_input(
                 lexicon_manager_.get_primary_lexicon().find_context_id(active_condition));
 #if CORAL_ENABLE_CHARACTER_MODEL
             context.languageDecoder.set_smart_candidates(smart_candidates_);
-            if (smart_candidates_) context.languageDecoder.set_character_context(active_condition);
+            if (smart_candidates_) context.languageDecoder.set_character_context(active_condition, !isDoublepinyin);
 #endif
 
             // 3. 初始化惰性语言模型解码器

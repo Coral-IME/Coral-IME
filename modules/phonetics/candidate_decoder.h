@@ -38,8 +38,12 @@ public:
     }
 	void set_direct_candidate_budget(const int budget) { direct_candidate_budget_ = budget; }
 #if CORAL_ENABLE_CHARACTER_MODEL
-    void set_character_context(std::string_view text) { character_context_.assign(text); }
+    void set_character_context(std::string_view text, bool allow_segment = true) {
+        character_context_.assign(text);
+        allow_segment_ = allow_segment;
+    }
     void set_smart_candidates(bool enabled) { smart_candidates_ = enabled; }
+    void rerank_segment(std::string_view input, vector<CandidateResult>& items) const;
 #endif
 	// 池子由 CPinyinModel 单例持有：解码器自己是 PinyinParseContext 的值成员，逐次解析新建，
 	// 池子放在这里活不过一次解析
@@ -99,7 +103,7 @@ private:
         const vector<coral::phonetics::CandidateResult>& paths) const;
     void apply_sentence(const coral::language_model::SentencePath& winner,
         vector<coral::phonetics::CandidateResult>& paths) const;
-    void rerank_character_paths(vector<coral::phonetics::CandidateResult>& paths) const;
+    void rerank_character_paths(vector<coral::phonetics::CandidateResult>& paths);
 #endif
 	// Solution 的 sentence/pinyin/pinyinview 三个容器每轮解析都要重新 malloc，
 	// 而每轮末尾又被 clear 掉。这里把用完的 Solution 连同已分配好的缓冲一起收进池子，
@@ -142,6 +146,8 @@ private:
 #if CORAL_ENABLE_CHARACTER_MODEL
     std::string character_context_;
     bool smart_candidates_ = true;
+    bool character_paths_requested_ = false;
+    bool allow_segment_ = true;
 #endif
 };
 } // 命名空间 coral::phonetics 结束（批次 2）

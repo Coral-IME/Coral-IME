@@ -67,10 +67,33 @@ void check_character_switch(const std::filesystem::path& runtime, const std::fil
         require(result && !result.output.candidates.empty(), "neural switch real query");
         port.close_session(session);
     };
+    auto check_segment = [](SessionPort& port, bool enabled) {
+        const auto token = port.open_session();
+        SessionSettings settings;
+        settings.pinyin_correction = false;
+        std::uint64_t request = 0;
+        auto first_word = [&](const std::string& context, int mode) {
+            auto page = port.query_page(token, ++request, context, "zai", 0, 7, mode);
+            require(page && !page.output.candidates.empty() && !page.value, "segment has one stable initial page");
+            return page.output.candidates.candidates.front().word;
+        };
+        require(static_cast<bool>(port.apply_settings(token, ++request, settings)), "segment settings");
+        require(first_word("", kModeQuanpin) == u8"在", "no history keeps dictionary order");
+        require(first_word(u8"甲", kModeQuanpin) == (enabled ? u8"再" : u8"在"), "segment model follows startup switch");
+        const auto query_id = request;
+        auto late = port.refine_candidates(token, ++request, query_id, false);
+        require(late && !late.value && late.output.candidates.empty(), "no late segment replacement");
+        require(first_word(u8"甲", kModeDoublepinyin) == u8"在", "mode change invalidates segment order");
+        settings.smart_prediction = false;
+        require(static_cast<bool>(port.apply_settings(token, ++request, settings)), "disable context");
+        require(first_word(u8"甲", kModeQuanpin) == u8"在", "prediction disabled keeps dictionary order");
+        port.close_session(token);
+    };
     auto first = open_runtime(runtime, user);
     require(first && first->available() && sConfig->get_smart_candidates(), "smart candidates starts enabled");
     // 人工主词典只含“在/再”两个同音单字，长输入必须走组合路径。
     const std::string input = "zaizaizaizai";
+    check_segment(*first, true);
     query(*first, input);
     const auto enabled_size = trace_size();
     require(enabled_size > 0, "default startup actually scores with neural model");
@@ -83,6 +106,7 @@ void check_character_switch(const std::filesystem::path& runtime, const std::fil
     auto disabled = open_runtime(runtime, user);
     require(disabled && disabled->available() && !sConfig->get_smart_candidates(), "restart reads saved disable");
     const auto disabled_size = trace_size();
+    check_segment(*disabled, false);
     query(*disabled, input);
     query(*disabled, input + "zai");
     require(trace_size() == disabled_size, "disabled startup never scores even with explicit trace");
@@ -96,6 +120,26 @@ void check_character_switch(const std::filesystem::path& runtime, const std::fil
     require(enabled && enabled->available() && sConfig->get_smart_candidates(), "async restart reads saved enable");
     query(*enabled, input);
     require(trace_size() > disabled_size, "restart restores neural scoring for the same input");
+    // 逐键输入后立即按空格，上屏内容应与首次返回的首选一致。
+    const auto token = enabled->open_session();
+    std::uint64_t request = 0;
+    SessionSettings settings;
+    settings.pinyin_correction = false;
+    require(static_cast<bool>(enabled->apply_settings(token, ++request, settings)), "commit settings");
+    auto half = enabled->query_page(token, ++request, u8"甲", "zaizaizai", 0, 7, kModeQuanpin);
+    require(half && !half.value && !half.output.candidates.empty(), "contextual short phrase has no late rerank");
+    for (const char* keys : {"z", "za", "zai"}) {
+        auto page = enabled->query_page(token, ++request, u8"甲", keys, 0, 7, kModeQuanpin);
+        require(page && !page.value && !page.output.candidates.empty(), "incremental query returns a stable page");
+        if (std::string_view(keys) != "zai") continue;
+        const auto shown = page.output.candidates.candidates.front().word;
+        KeyEvent space;
+        space.key = Key::kSpace;
+        const auto commit = enabled->send_key(token, ++request, space, {});
+        require(commit && commit.output.commit_text == shown && commit.output.composition.empty(),
+            "space commits the displayed segment without a second ranking");
+    }
+    enabled->close_session(token);
     enabled.reset();
     _putenv_s("CORAL_CHARACTER_MODEL", "");
     _putenv_s("CORAL_CHARACTER_WEIGHT", "");

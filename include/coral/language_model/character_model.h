@@ -10,7 +10,7 @@
 
 namespace coral::language_model {
 
-// 外置字符因果模型；实例拥有权重，单次评分的前缀缓存不跨请求存活。
+// 外置字符因果模型；实例拥有权重和最近一次有效前文的推理状态，不缓存候选结果。
 class CharacterModel {
 public:
     CharacterModel();

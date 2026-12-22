@@ -8,7 +8,8 @@ namespace {
 thread_local CharacterRerankScope* current_scope = nullptr;
 bool matches(const CharacterRerankInput& input, const std::shared_ptr<const CharacterModel>& model,
     std::string_view context, const std::vector<std::string_view>& texts,
-    const std::shared_ptr<SentenceSearch>& sentence) {
+    const std::shared_ptr<SentenceSearch>& sentence, bool segment) {
+    if (input.segment != segment) return false;
     if (bool(input.sentence) != bool(sentence) || (sentence && !input.sentence->matches(*sentence))) return false;
     return input.model == model && input.context == context && input.texts.size() == texts.size() &&
         std::equal(input.texts.begin(), input.texts.end(), texts.begin());
@@ -25,7 +26,7 @@ bool CharacterRerankScope::replayed_all() const {
 }
 bool CharacterRerankScope::score(std::shared_ptr<const CharacterModel> model, std::string_view context,
     const std::vector<std::string_view>& texts, std::vector<double>& scores,
-    std::shared_ptr<SentenceSearch> sentence) {
+    std::shared_ptr<SentenceSearch> sentence, bool segment) {
     auto* scope = current_scope;
     if (sentence) {
         sentence->winner = {};
@@ -38,8 +39,9 @@ bool CharacterRerankScope::score(std::shared_ptr<const CharacterModel> model, st
     if (scope->capture_) {
         auto& batch = *scope->capture_;
         if (!model || batch.size() >= 8) return false;
-        if (std::none_of(batch.begin(), batch.end(), [&](const auto& item) { return matches(item, model, context, texts, sentence); })) {
+        if (std::none_of(batch.begin(), batch.end(), [&](const auto& item) { return matches(item, model, context, texts, sentence, segment); })) {
             CharacterRerankInput input;
+            input.segment = segment;
             input.sentence = std::move(sentence);
             input.model = std::move(model); input.context.assign(context);
             for (auto text : texts) input.texts.emplace_back(text);
@@ -49,7 +51,7 @@ bool CharacterRerankScope::score(std::shared_ptr<const CharacterModel> model, st
     }
     for (size_t i = 0; i < scope->completed_->size(); ++i) {
         const auto& input = (*scope->completed_)[i];
-        if (!matches(input, model, context, texts, sentence)) continue;
+        if (!matches(input, model, context, texts, sentence, segment)) continue;
         if (sentence && !input.sentence->winner.text.empty()) {
             sentence->winner = input.sentence->winner;
             scope->matched_[i] = true;
@@ -66,6 +68,7 @@ bool CharacterRerankScope::score(std::shared_ptr<const CharacterModel> model, st
 AsyncCharacterReranker::~AsyncCharacterReranker() { stop(); }
 std::shared_ptr<CharacterRerankTask> AsyncCharacterReranker::submit(CharacterRerankBatch batch) {
     auto task = std::make_shared<CharacterRerankTask>();
+    task->segment = batch.size() == 1 && batch.front().segment;
     task->batch = std::move(batch);
     // 同一批次可能再次提交；各任务只能写入自己的结果。
     for (auto& item : task->batch) {
@@ -76,8 +79,8 @@ std::shared_ptr<CharacterRerankTask> AsyncCharacterReranker::submit(CharacterRer
         std::lock_guard<std::mutex> lock(mutex_);
         if (stopping_) { task->cancelled = true; task->finished = true; return task; }
         if (!thread_.joinable()) thread_ = std::thread([this] { run(); });
-        if (pending_) pending_->cancelled = true;
-        if (active_) active_->cancelled = true;
+        if (pending_) pending_->cancel();
+        if (active_) active_->cancel();
         pending_ = task;
     }
     wake_.notify_one();
@@ -87,8 +90,8 @@ void AsyncCharacterReranker::stop() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         stopping_ = true;
-        if (pending_) pending_->cancelled = true;
-        if (active_) active_->cancelled = true;
+        if (pending_) pending_->cancel();
+        if (active_) active_->cancel();
         pending_.reset();
     }
     wake_.notify_one();
@@ -123,6 +126,7 @@ void AsyncCharacterReranker::run() {
             std::lock_guard<std::mutex> lock(task->mutex);
             task->succeeded = succeeded && !cancelled(); task->finished = true;
         }
+        task->ready.notify_all();
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (active_ == task) active_.reset();

@@ -3077,7 +3077,7 @@ void SettingsWindow::createSeniorPage()
 	b.section(L"高级模式");
     b.row(L"智能预测", L"结合连续输入的中文推荐候选；切换窗口后清空上下文");
     b.toggle(ID_S_PREDICTION);
-    b.row(L"智能候选", L"使用gpt2进行长候选词优化，该功能可能会造成一定卡顿");
+    b.row(L"智能候选", L"使用本地 GPT2 优化连续输入的同音候选和长句，可能增加响应时间");
     b.toggle(ID_S_CANDIDATES);
     b.hint(L"修改后重启输入法生效");
 	b.row(L"U 模式", L"笔画/拆字查字，uu 输入分类符号；双拼用 Shift+U 进入");

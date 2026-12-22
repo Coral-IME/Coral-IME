@@ -297,6 +297,43 @@ int main(int argc, char** argv) {
         if (!check_sentence_search(std::filesystem::path(argv[3]).parent_path(), model.shared_character_model())) {
             std::cerr << "Sentence search, replay or resource rejection failed"; return 49;
         }
+        // 逐段评分只在相同全拼槽位间移动，并保留纠错和其他切分的位置。
+        {
+            using namespace coral::phonetics;
+            using namespace coral::language_model;
+            support::ParseArenaScope arena;
+            LexiconCatalog lexicon;
+            CandidateLattice lattice;
+            lattice.init_graph(4, "zai", lexicon);
+            CandidateDecoder decoder;
+            if (!decoder.init(lattice, model)) return 50;
+            decoder.set_character_context("甲");
+            vector<CandidateResult> items(5);
+            for (auto& item : items) item.pinyin = {"zai"};
+            items[0].sentence = "在";
+            items[1].sentence = "它"; items[1].is_corrected = true;
+            items[2].sentence = "咋一"; items[2].pinyin = {"za", "i"};
+            items[3].sentence = "再"; items[3].probability = -.1f;
+            items[4].sentence = "zai";
+            CharacterRerankBatch batch;
+            {
+                CharacterRerankScope capture(batch);
+                decoder.rerank_segment("za", items);
+                if (!batch.empty()) return 51;
+                decoder.rerank_segment("zai", items);
+            }
+            if (batch.size() != 1 || !batch.front().segment ||
+                batch.front().texts != std::vector<std::string>{"在","再"} || items[0].sentence != "在") return 52;
+            const auto replay = [&](double delta) {
+                batch.front().scores = {-6., -6. + delta};
+                CharacterRerankScope scope(static_cast<const CharacterRerankBatch&>(batch));
+                decoder.rerank_segment("zai", items);
+                return scope.replayed_all();
+            };
+            if (!replay(.9) || !replay(std::numeric_limits<double>::quiet_NaN()) || items[0].sentence != "在") return 53;
+            if (!replay(4.) || items[0].sentence != "再" || items[1].sentence != "它" ||
+                items[2].sentence != "咋一" || items[3].sentence != "在" || items[4].sentence != "zai") return 54;
+        }
         // 四字词库直出必须压过模型更偏好的同音词及可用的多弧组合路径。
         decode({{0,4,17,-2.f},{0,4,18,-2.1f},{0,1,13,-.01f},
                 {1,2,12,-.01f},{2,3,12,-.01f},{3,4,12,-.01f}},

@@ -237,6 +237,7 @@ private:
     bool uu_available_ = false;
     bool special_mode_unavailable_ = false;
     int cached_special_mode_ = -1;
+    bool cached_double_pinyin_ = false;
 	coral::phonetics::ContextScorer language_model_;
 	std::string cached_condition_;
     bool smart_candidates_ = true;
