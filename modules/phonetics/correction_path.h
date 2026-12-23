@@ -2,6 +2,7 @@
 #ifndef CORAL_MODULES_PHONETICS_CORRECTION_PATH_H_INCLUDED
 #define CORAL_MODULES_PHONETICS_CORRECTION_PATH_H_INCLUDED
 
+#include "correction_competition.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -16,12 +17,14 @@ struct CorrectionPathEdge {
     float weight = 0.f;
     std::vector<int> boundaries;
     int correction_types = 0;
+    CorrectionEdit edit = CorrectionEdit::kNone;
 };
 
 // 纠错图的顶点是原输入的字节边界；只接受向前消耗输入的边。
 inline std::pair<std::string, float> solve_correction_path(
     const std::vector<std::vector<CorrectionPathEdge>>& edges,
-    const std::string& original, std::vector<std::string>& sequences, int& correction_types) {
+    const std::string& original, std::vector<std::string>& sequences, int& correction_types,
+    CorrectionEdit* selected_edit = nullptr) {
     const auto length = original.size();
     if (length == 0 || edges.size() != length + 1) return {"", 0.f};
     const float unreachable = -std::numeric_limits<float>::infinity();
@@ -57,6 +60,7 @@ inline std::pair<std::string, float> solve_correction_path(
     if (scores[length] == unreachable) return {"", 0.f};
     std::vector<std::string> phrases, restored;
     int types = 0;
+    auto edit = CorrectionEdit::kNone;
     for (auto current = length; current != 0; current = previous[current]) {
         // 严格递减既限定还原步数，也拒绝自环和损坏的前驱。
         if (previous[current] >= current || !selected[current]) return {"", 0.f};
@@ -68,6 +72,7 @@ inline std::pair<std::string, float> solve_correction_path(
             restored.push_back(original.substr(left, right - left));
         }
         types |= edge.correction_types;
+        edit = combine_edits(edit, edge.edit);
     }
     if (types == 0) return {"", 0.f};
     std::reverse(restored.begin(), restored.end());
@@ -75,6 +80,7 @@ inline std::pair<std::string, float> solve_correction_path(
     for (auto it = phrases.rbegin(); it != phrases.rend(); ++it) sentence += *it;
     sequences = std::move(restored);
     correction_types = types;
+    if (selected_edit) *selected_edit = edit;
     return {sentence, scores[length]};
 }
 }

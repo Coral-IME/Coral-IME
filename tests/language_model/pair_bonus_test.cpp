@@ -46,13 +46,51 @@ void check_phrase_alternative(const coral::phonetics::ContextScorer& model, uint
         items.size() != 2 || items.front().sentence != "甲已丙" || std::abs(cost - 1.f) > 1e-5)
         throw std::runtime_error("Unexpected initial dictionary candidates");
     items.front().continuation_bonus = continuation;
-    decoder.add_phrase_alternative(items, seen);
+    decoder.finalize_chinese_candidates(items, seen);
     if (items.size() != (expect_extra ? 3u : 2u) || items.front().sentence != "甲已丙" ||
         items.back().sentence != "甲" || seen.count("甲乙丙") != size_t(expect_extra))
         throw std::runtime_error("Phrase alternative changed direct candidates");
     if (expect_extra && (items[1].sentence != "甲乙丙" || items[1].pinyin != items[0].pinyin ||
         !CandidateDecoder::comp(items[0], items[1])))
         throw std::runtime_error("Unexpected phrase alternative rank or reading");
+}
+
+// 同一纠错词会同时作为直连弧和完整路径到达。相同分数去重后仍须保留实际读音的证据。
+void check_duplicate_correction(const coral::phonetics::ContextScorer& model, uint32_t corrected_id) {
+    using namespace coral::phonetics;
+    support::ParseArenaScope arena;
+    LexiconCatalog lexicon;
+    CandidateLattice lattice;
+    const std::string input = "jintianzhognwu";
+    lattice.init_graph(3, input, lexicon);
+    for (int i = 0; i <= 2; ++i) lattice.set_input_offset(i, i * 7);
+    const auto add = [&](int from, int to, const ParseTextViews& parts, const char* word,
+                         uint32_t id, float weight, const ParseTextViews& original = {}) {
+        PhoneticSequence seq(parts, {}, original, original, from, to, 3, false, false, false);
+        seq.is_edit_corrected_ = !original.empty();
+        ParsePhrases phrases;
+        phrases.emplace_back(word, "", weight, id, 0.f);
+        bool hit = false, english = false, span = false;
+        if (!lattice.process_phrases(phrases, seq, lexicon, false, 25, 3, false, {},
+            input, hit, english, span)) throw std::runtime_error("Cannot build correction fixture");
+    };
+    add(0, 1, {"jin", "tian"}, "今天", 97, -11.f);
+    add(1, 2, {"zho", "g", "n", "wu"}, "这个你屋", 98, -15.f);
+    add(0, 2, {"jin", "tian", "zhong", "wu"}, "今天中午", corrected_id, -2.f,
+        {"jin", "tian", "zhogn", "wu"});
+    CandidateDecoder decoder;
+    vector<CandidateResult> items;
+    ParseTextSet seen;
+    Score cost = kMaxWeight;
+    if (!decoder.init(lattice, model) || !decoder.get_parsed_res(items, {}, seen, {}, cost) ||
+        items.empty() || items.front().sentence != "今天这个你屋")
+        throw std::runtime_error("Correction bypassed normal search");
+    decoder.finalize_chinese_candidates(items, seen);
+    const bool eligible = corrected_id != kInvalidPhraseId;
+    if (items.size() < 2 || items[eligible ? 0 : 1].sentence != "今天中午" ||
+        items[eligible ? 1 : 0].sentence != "今天这个你屋" ||
+        std::count_if(items.begin(), items.end(), [](const auto& item) { return item.sentence == "今天中午"; }) != 1)
+        throw std::runtime_error("Incorrect correction evidence after duplicate merge");
 }
 
 struct FirstScore {
@@ -148,6 +186,8 @@ int main(int argc, char** argv) {
         std::filesystem::resize_file(dir / "startup.idx", 90);
         if (read_index() || cached != ordered || states.states.at(12) != a) return 36;
 #endif
+        check_duplicate_correction(model, 99);
+        check_duplicate_correction(model, kInvalidPhraseId);
         check_phrase_alternative(model, 99, -1.f, true);
         check_phrase_alternative(model, 99, -5.f, false);
         check_phrase_alternative(model, kInvalidPhraseId, -1.f, false);

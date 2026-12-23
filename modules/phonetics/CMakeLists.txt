@@ -75,6 +75,8 @@ set(CORAL_PHONETICS_SOURCES
     ../storage/lexicon_table.cpp
     ../storage/startup_index.cpp
     syllable_parser.cpp
+    correction_competition.cpp
+    correction_competition.h
     correction_path.h
     syllable_parser.h
     phonetic_sequence.hpp

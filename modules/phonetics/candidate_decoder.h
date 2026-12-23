@@ -52,9 +52,10 @@ public:
     [[nodiscard]] bool has_normal_dictionary_path() const noexcept { return normal_dictionary_path_; }
 	static bool comp(const coral::phonetics::CandidateResult& lhs, const coral::phonetics::CandidateResult& rhs);
 
-    void add_phrase_alternative(vector<CandidateResult>& items, ParseTextSet& seen);
+    void finalize_chinese_candidates(vector<CandidateResult>& items, ParseTextSet& seen);
 
 private:
+    void add_phrase_alternative(vector<CandidateResult>& items, ParseTextSet& seen);
     void prepare_search(double terminal_shift);
 	struct SearchNode
 	{

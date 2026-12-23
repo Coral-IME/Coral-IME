@@ -506,6 +506,27 @@ bool coral::phonetics::CandidateDecoder::build_path_solution(double base_score, 
 	solution.set_probability_with_weight(
 		static_cast<coral::phonetics::Score>(1.0f / (1.0f + static_cast<coral::phonetics::Score>(pinyinCharLength))));
     solution.is_correction_supplement = normal_dictionary_path_ && solution.is_corrected;
+    if (solution.is_correction_supplement && !full_dictionary_hit_ && static_cast<size_t>(pinyinCharLength) >= detail::kMinCorrectionInput) {
+        // 词格的展示音节是用户原键，查询音节才是纠错后的读音。按路径逐一对齐。
+        auto edit = CorrectionEdit::kNone;
+        size_t at = 0;
+        for (const int index : pathArcs) {
+            const auto& data = arcs[index].data;
+            const auto& sequence = data.pinyin_sequence();
+            if (!data.dictionary_match || data.phrase_id == kInvalidPhraseId ||
+                sequence.is_fuzzy_match_ || sequence.is_match_english_vocab_ ||
+                !sequence.sub_sequences_.empty() || sequence.sequences_.size() > solution.pinyin.size() - at) {
+                edit = CorrectionEdit::kInvalid;
+                break;
+            }
+            for (const auto part : sequence.sequences_) {
+                edit = detail::combine_edits(edit, detail::classify_edit(solution.pinyin[at++], part));
+                if (edit == CorrectionEdit::kInvalid) break;
+            }
+            if (edit == CorrectionEdit::kInvalid) break;
+        }
+        if (at == solution.pinyin.size()) solution.correction.edit = edit;
+    }
 	return !solution.sentence.empty();
 }
 
@@ -1089,12 +1110,23 @@ void coral::phonetics::CandidateDecoder::rerank_character_paths(
 
 #endif
 
+void coral::phonetics::CandidateDecoder::finalize_chinese_candidates(
+    vector<CandidateResult>& items, ParseTextSet& seen)
+{
+    if (!lattice_ || !language_model_ || items.empty()) return;
+    if (full_dictionary_hit_) {
+        add_phrase_alternative(items, seen);
+    } else if (normal_dictionary_path_) {
+        detail::promote_correction(lattice_->input_pinyin(), items);
+    }
+}
+
 void coral::phonetics::CandidateDecoder::add_phrase_alternative(
     vector<CandidateResult>& items, ParseTextSet& seen)
 {
     constexpr size_t kFullCandidateLimit = 5;
     constexpr int kSearchLimit = 8;
-    if (!full_dictionary_hit_ || items.empty() || !language_model_->pair_bonus_model()) return;
+    if (!language_model_->pair_bonus_model()) return;
     const auto& leader = items.front();
     const auto input = lattice_->input_pinyin();
     const int length = static_cast<int>(input.size());
@@ -1400,8 +1432,17 @@ bool coral::phonetics::CandidateDecoder::get_parsed_res(
 				dedup.commit(probe, static_cast<int32_t>(sents.size()) - 1);
 				appendedBestComposed = true;
 			}
-			else if (comp(solution, sents[probe.existing]))
-				sents[probe.existing] = std::move(solution);
+            else {
+                auto& existing = sents[probe.existing];
+                if (comp(solution, existing)) {
+                    existing = std::move(solution);
+                } else if (solution.is_correction_supplement && existing.is_correction_supplement &&
+                    solution.probability == existing.probability && solution.pinyin == existing.pinyin &&
+                    existing.correction.edit == CorrectionEdit::kNone) {
+                    // 同一纠错词既能直出也能从词格到达。平分去重保留直出项时，带上已核实的路径证据。
+                    existing.correction = solution.correction;
+                }
+            }
 		}
 	}
 
