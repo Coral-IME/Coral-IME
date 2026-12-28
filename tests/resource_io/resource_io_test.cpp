@@ -11,6 +11,9 @@
 #ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
+#ifdef CORAL_WIN7_COMPAT
+#include "../ipc/win7_security_checks.h"
+#endif
 #endif
 
 using coral::storage::VerifiedResource;
@@ -50,6 +53,14 @@ int main(int argc, char** argv) {
         require(original == resource.data() && resource.size() == 3, "failed replacement retains existing view");
 #ifdef _WIN32
         VerifiedResource peer;
+#ifdef CORAL_WIN7_COMPAT
+        HANDLE lease = OpenMutexW(READ_CONTROL, FALSE, (prefix + L"checksum_Mutex").c_str());
+        require(lease != nullptr, "open resource mutex for access check");
+        const bool permissions = coral::testing::win7_object_permissions(lease,
+            coral::testing::Win7Object::SharedMemory);
+        CloseHandle(lease);
+        require(permissions, "resource mutex access list");
+#endif
         require(peer.load(prefix + L"checksum", root / "absent", kDigest, kOpen), "open shared payload without source");
         resource.reset(); resource.reset();
         require(!resource.data() && resource.size() == 0 && peer.size() == 3, "peer owns independent lease");

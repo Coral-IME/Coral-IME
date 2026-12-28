@@ -1,4 +1,7 @@
 #include "candidate_view.h"
+#ifdef CORAL_WIN7_COMPAT
+#include "../common/win7_dpi.h"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -38,10 +41,14 @@ int Scale(int value, UINT dpi, int fontSize)
 
 UINT WindowDpi(HWND window)
 {
+#ifdef CORAL_WIN7_COMPAT
+    return coral::win32::win7::system_dpi();
+#else
 	using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
 	static auto getDpi = reinterpret_cast<GetDpiForWindowFn>(
 		::GetProcAddress(::GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
 	return getDpi ? getDpi(window) : 96;
+#endif
 }
 
 std::wstring FontName(const composition::CandidateRenderSnapshot& snapshot)

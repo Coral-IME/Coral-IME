@@ -4,6 +4,9 @@
 #include "windows_host_bootstrap.h"
 #include "coral/transport/session_wire.h"
 #include <windows.h>
+#ifdef CORAL_WIN7_COMPAT
+#include "../ipc/win7_security_checks.h"
+#endif
 #include <cstdint>
 #include <iostream>
 #include <stdexcept>
@@ -79,6 +82,12 @@ void query(std::uint64_t generation, std::uint64_t token)
 
 void basic()
 {
+#ifdef CORAL_WIN7_COMPAT
+    const HANDLE pipe = open_idle_pipe();
+    const bool permissions = coral::testing::win7_object_permissions(pipe, coral::testing::Win7Object::UserPipe);
+    CloseHandle(pipe);
+    require(permissions, "real host pipe user, system and integrity isolation");
+#endif
     auto first = make_pipe_session_client(default_session_pipe(), 1000);
     auto second = make_pipe_session_client(default_session_pipe(), 1000);
     require(first->available(), "real client availability");

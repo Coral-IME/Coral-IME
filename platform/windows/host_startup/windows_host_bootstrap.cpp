@@ -68,12 +68,14 @@ private:
 }
 
 bool is_restricted_text_host() {
+#ifndef CORAL_WIN7_COMPAT
     HANDLE token = nullptr;
     if (::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token)) {
         OwnedHandle owned_token(token);
         DWORD app_container = 0, bytes = 0;
         if (::GetTokenInformation(token, TokenIsAppContainer, &app_container, sizeof(app_container), &bytes) && app_container) return true;
     }
+#endif
     const auto image = module_path(nullptr);
     return !image.empty() && _wcsicmp(image.filename().c_str(), L"SearchHost.exe") == 0;
 }

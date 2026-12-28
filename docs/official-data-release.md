@@ -54,11 +54,11 @@
 2. 填写四段程序版本，例如 `1.0.0.5`，勾选 `create_draft`。
 3. 工作流核验输入摘要，以本次 Release 生成工具在新目录生成运行资源，并比较安装端解码重建的词库及语言模型索引。
 4. 正式数据按键序列、词库导入、U/V 模式、共享配置、字符模型和候选排序模型等检查必须全部通过；整句模型的锁定、绑定与打包验证也属于发行前置条件。测试使用独立用户目录和共享对象命名空间；公开附件仅保存状态汇总，不上传原始输入或内部测试日志。
-5. 成功后下载 `coral-pinyin-official-installer`，或进入 Releases 查看“正式词库测试版”草稿。安装文件是 `coralpinyin-official-test-windows-x64-<版本>.exe`，附带 SHA256SUMS.txt、BUILD_INFO.json、package-manifest.json 和版本说明。
+5. 成功后下载 `coral-pinyin-official-installer`，或进入 Releases 查看“正式词库测试版”草稿。64 位 Windows 10 及以上使用 `coralpinyin-official-test-windows-x64-<版本>.exe`，Windows 7 SP1 x64 使用 `coralpinyin-win7-sp1-x64-test-<版本>.exe`。构建记录、包清单和 SHA256SUMS.txt 分别记录两个安装文件。
 
 草稿标签为 `v<版本>-rc.<运行编号>`，预发布且不设为最新正式版。同一运行产生的同名草稿不会被覆盖。Actions 附件保留 14 天，草稿供维护者验收；公开发布草稿后，访客才可直接下载 Release 附件。
 
-正式模型流程启用官网 HTTPS 自动更新；演示构建仍关闭更新。尚未接入受信任签名。正式工作流在安装完成后通过服务静默预热。手动启动包仍可显式传入 `--manual-launch`。两种方式均使用标准 NSIS，不需要 ShellExecAsUser 插件。包内使用正常产品名称及安装标识。
+正式普通包启用官网 HTTPS 自动更新，Win7 包与演示包关闭更新。尚未接入受信任签名。正式普通包在安装完成后通过服务静默预热。手动启动包仍可显式传入 `--manual-launch`。两种方式均使用标准 NSIS，无需 ShellExecAsUser 插件。包内使用正常产品名称及安装标识。
 
 配置同步测试在独立目录关闭自动拼音纠错，以无完整词条命中的 `zua → 抓` 验证模糊音开关前后的候选差异，避免自动纠错及精确词条策略掩盖配置变化。
 
@@ -89,3 +89,5 @@ python tools/release/official_data.py pack --input-dir <输入目录> --output-d
 CORAL_RELEASE_API_KEY 为独立 CI 发布凭据，只能新建/上传/发布自身的更高版本，不能列出管理数据、编辑或删除手动版本。只给受信任 main 的网站同步任务使用，不传入普通检查或构建任务。上传前核验所有发行附件摘要，上传后服务器再次核对长度及 SHA-256，发布后核对固定 ID 下载地址。官网最新入口和后台下载统计沿用现有逻辑，网页登录密钥不用于 CI。
 
 本版本仍是未签名测试发行；自动测试和模型评分不代表实际安装/升级、签名信任或真实输入质量已验收。SignPath 申请状态保持不变。
+
+首次补发兼容包时，可在 Official 工作流启用 `win7_only`、`publish_release` 和 `sync_website`，使用现有普通版本号。工作流发布 `win7-v<版本>` 并同步 Win7 官网入口。后续常规发布默认同时同步两个安装包。

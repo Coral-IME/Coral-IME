@@ -3,6 +3,9 @@
 #include "trace_log.h"
 #include "system_mutex_lease.hpp"
 #include <Windows.h>
+#ifdef CORAL_WIN7_COMPAT
+#include "../ipc/win7_security_checks.h"
+#endif
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -165,6 +168,14 @@ int main(int argc, char** argv) {
             return 2;
         }
         SharedMemoryConfig reader;
+#ifdef CORAL_WIN7_COMPAT
+        {
+            Handle mutex(OpenMutexW(READ_CONTROL, FALSE,
+                object_name("CORALPinyinConfigSharedMemoryMutexV4").c_str()));
+            check(mutex.value && coral::testing::win7_object_permissions(mutex.value,
+                coral::testing::Win7Object::SharedMemory), "configuration mutex access list");
+        }
+#endif
         check(reader.initialize() && reader.getConfig("probe") == "old", "second mapping reads configuration");
         SharedMemoryConfig observer;
         std::unordered_map<std::string, std::string> observed;

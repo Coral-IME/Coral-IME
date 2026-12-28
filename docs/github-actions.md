@@ -9,7 +9,7 @@
 1. 在 Windows Server 2022 / Visual Studio 2022 环境分别编译 x64 Debug、Release，并运行各自的默认 CTest；零项测试会失败。
 2. 独立编译 Win32 Release 的 `coraltsf32`，供 64 位 Windows 上的 32 位应用使用，不代表支持 32 位 Windows 安装。
 3. 使用本轮 Release 生成工具和公开人工夹具重建配套演示运行资源，检查清单及安装端重建结果。
-4. 使用标准 NSIS 生成未签名演示安装包，保存源码提交、构建链接、文件清单和 SHA-256。打包入口传入 `--demo`，安装器标为演示版，安装后由用户从开始菜单打开，不依赖额外的安装后启动插件。
+4. 使用标准 NSIS 分别生成普通和 Win7 SP1 x64 演示安装包，保存源码提交、构建链接、文件清单和 SHA-256。两个安装器均标为演示版，安装后可从开始菜单打开。
 
 演示构建关闭自动更新，避免演示安装连接正式更新渠道。默认程序版本为 `0.0.0.0`，不是当前正式源码版本的发行声明。现有本地 VS 2019 预设保持可用，CI 独立使用 VS 2022 和镜像已安装的 Windows SDK。检出前关闭 Git 自动换行转换，保留源码和第三方许可证的原始字节及摘要。
 
@@ -31,7 +31,7 @@ python tools/checks/check_msvc_mutex_compat.py --probe build/win-x64-release/cor
 
 1. 打开仓库的 **Actions → Windows CI and demo installer**。
 2. 选择绿色成功的运行记录，在 **Artifacts** 下载 `coral-pinyin-demo-installer`。
-3. 解压后读取 `RELEASE_NOTES.md`，安装文件为 `coralpinyin-demo-windows-x64-<版本>.exe`。
+3. 解压后读取 `RELEASE_NOTES.md`。64 位 Windows 10 及以上使用 `coralpinyin-demo-windows-x64-<版本>.exe`，Windows 7 SP1 x64 使用 `coralpinyin-win7-sp1-x64-demo-<版本>.exe`。
 4. 使用 PowerShell 的 `Get-FileHash <安装包路径> -Algorithm SHA256` 与 `SHA256SUMS.txt` 对照。
 
 Actions 产物保留 14 天，下载通常需要登录 GitHub；供普通用户持续下载的版本应发布至 Releases。中间二进制保留 7 天，失败日志保留 14 天。

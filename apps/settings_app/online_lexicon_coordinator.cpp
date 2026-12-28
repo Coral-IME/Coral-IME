@@ -332,7 +332,11 @@ void OnlineLexiconCoordinator::on_location_response(const RemoteLexicon& lexicon
     const rapidjson::Value& data_object = doc["data"];
     std::string download_url;
     if (data_object.HasMember("url") && data_object["url"].IsString())
+#ifdef CORAL_WIN7_COMPAT
+        download_url.assign(data_object["url"].GetString(), data_object["url"].GetStringLength());
+#else
         download_url = data_object["url"].GetString();
+#endif
     if (download_url.empty())
     {
         LOG_ERROR("Empty download URL for id=" + std::to_string(lexicon.id));
@@ -354,7 +358,11 @@ void OnlineLexiconCoordinator::on_location_response(const RemoteLexicon& lexicon
             if (!run.expired()) on_file_received(lexicon, cell_path, csv_path, ok);
         });
     };
+#ifdef CORAL_WIN7_COMPAT
+    file_request_ = coralnet::asyncDownload(download_url, wstrToUtf8(csv_path), std::move(callbacks), 60000);
+#else
     file_request_ = coralnet::asyncDownload(download_url, wstrToUtf8(csv_path), std::move(callbacks), 0);
+#endif
 }
 
 void OnlineLexiconCoordinator::on_file_received(const RemoteLexicon& lexicon, const std::wstring& cell_path,
@@ -386,6 +394,9 @@ void OnlineLexiconCoordinator::on_file_received(const RemoteLexicon& lexicon, co
     }
     else
     {
+#ifdef CORAL_WIN7_COMPAT
+        std::filesystem::remove(csv_path, ec);
+#endif
         LOG_ERROR("Download failed for id=" + std::to_string(lexicon.id));
     }
     finish_download();

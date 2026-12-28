@@ -44,7 +44,7 @@ jobs:
     name: Demo installer
     needs: checks
     runs-on: windows-2022
-    timeout-minutes: 20
+    timeout-minutes: 55
     steps:
       - name: Preserve repository file bytes
         run: git config --global core.autocrlf false
@@ -86,9 +86,19 @@ jobs:
           --x86-tsf build/ci-x86/coralpinyin/Release/coraltsf32.dll
           --runtime-dir build/ci-demo-runtime --output-dir build/ci-demo-package
           --version "$env:CORAL_CI_VERSION" --makensis "$env:CORAL_NSIS" --sign-mode None --demo
+      - name: Compile Windows 7 demo installer
+        uses: ./.github/actions/package-win7
+        with:
+          version: ${{ inputs.version || '0.0.0.0' }}
+          model-mode: demo
+          source-dir: build/ci-demo-source
+          runtime-dir: build/ci-demo-runtime
+          output-dir: build/ci-win7-package
+          makensis: ${{ env.CORAL_NSIS }}
       - name: Record source and checksums
         run: >-
           python tools/release/demo_release.py bundle --package-dir build/ci-demo-package
+          --win7-package-dir build/ci-win7-package --runtime-dir build/ci-demo-runtime
           --output-dir build/ci-demo-release --version "$env:CORAL_CI_VERSION"
           --source-sha "$env:GITHUB_SHA" --repository "$env:GITHUB_REPOSITORY"
           --run-url "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
@@ -108,6 +118,7 @@ jobs:
             build/ci-demo-runtime/logs/*.log
             build/ci-demo-runtime/build-record.json
             build/ci-demo-package/nsis.log
+            build/ci-win7-package/nsis.log
           if-no-files-found: warn
           retention-days: 14
 
@@ -132,6 +143,6 @@ jobs:
           SOURCE_SHA: ${{ github.sha }}
           DEMO_TAG: v${{ inputs.version }}-demo.${{ github.run_id }}
         run: |
-          gh release create "$DEMO_TAG" dist/*.exe dist/SHA256SUMS.txt dist/BUILD_INFO.json dist/package-manifest.json dist/RELEASE_NOTES.md \
+          gh release create "$DEMO_TAG" dist/*.exe dist/SHA256SUMS.txt dist/BUILD_INFO.json dist/*manifest.json dist/RELEASE_NOTES.md \
             --target "$SOURCE_SHA" --title "珊瑚输入法 演示版 $CORAL_CI_VERSION" \
             --notes-file dist/RELEASE_NOTES.md --draft --prerelease --latest=false

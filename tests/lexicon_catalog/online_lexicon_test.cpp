@@ -44,7 +44,11 @@ std::unique_ptr<HttpRequest> asyncRequest(HttpMethod method, const RequestOption
     fixture::requests.push_back(request); return std::make_unique<fixture::Handle>(request);
 }
 std::unique_ptr<HttpRequest> asyncDownload(const std::string& url, const std::string& file, DownloadCallbacks callbacks, int timeout) {
+#ifdef CORAL_WIN7_COMPAT
+    fixture::require(timeout == 60000); // Win7 的独立下载等待上限。
+#else
     fixture::require(timeout == 0); // 保留旧传输层：不声称具备新的受限下载器。
+#endif
     auto request = std::make_shared<fixture::Request>(); request->url = url; request->file = file; request->download = std::move(callbacks);
     fixture::requests.push_back(request); return std::make_unique<fixture::Handle>(request);
 }
@@ -147,6 +151,22 @@ int main(int argc, char** argv) {
             require(!std::filesystem::exists(root / "cell/lexicon_record.json")); // 编译失败时不保存新记录。
             coordinator.stop(); require(!live_handles);
         }
+#ifdef CORAL_WIN7_COMPAT
+        {
+            // 本轮连接失败时只清理本轮临时文件，已校验的本地词库保持可用。
+            OnlineLexiconCoordinator coordinator(service);
+            coordinator.check_now(); deliver(requests.back(), catalog); drain();
+            deliver(requests.back(), "{\"data\":{\"url\":\"https://new.example.test/7.csv\"}}"); drain();
+            const auto file = requests.back();
+            const auto csv = std::filesystem::u8path(file->file);
+            { std::ofstream output(csv, std::ios::binary); output << "partial"; }
+            deliver(file, {}, false); drain();
+            require(!std::filesystem::exists(csv) && compile_calls == 1);
+            std::ifstream current(root / "cell/7.kcell", std::ios::binary);
+            require(std::string(std::istreambuf_iterator<char>(current), {}) == std::string("\x22\x0d\x11", 3));
+            coordinator.stop();
+        }
+#endif
         require(tasks.empty() && !live_handles);
         std::cout << "Disabled gates, stale callbacks, owned requests and artificial three-byte catalog flow passed\n";
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }

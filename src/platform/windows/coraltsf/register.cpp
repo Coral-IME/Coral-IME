@@ -228,7 +228,10 @@ STDAPI DllGetClassObject(_In_ REFCLSID rclsid, _In_ REFIID riid, _Outptr_ LPVOID
 
 STDAPI DllRegisterServer(void)
 {
+#ifndef CORAL_WIN7_COMPAT
+	// Win7 注册进程会立即卸载 DLL。此处不启动需要在卸载期间等待退出的日志线程。
 	hlp::initCoralPinyinLog(hlp::LogPathType::AppType);
+#endif
 #ifdef _WIN64
 	LOG_INFO_W(L"[DllRegisterServer] Starting CORALTSF64 registration");
 #else
@@ -323,7 +326,10 @@ void SwitchToSafeInputMethod()
 
 STDAPI DllUnregisterServer(void)
 {
+#ifndef CORAL_WIN7_COMPAT
+	// Win7 注册进程会立即卸载 DLL。此处不启动需要在卸载期间等待退出的日志线程。
 	hlp::initCoralPinyinLog(hlp::LogPathType::AppType);
+#endif
 	SwitchToSafeInputMethod();
 	manage_ime(FALSE);
 	enable_profile(FALSE);

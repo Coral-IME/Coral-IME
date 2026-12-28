@@ -13,6 +13,10 @@
 #include "pipeclient.h"
 #include "data.h"
 #include "pipeio.h"
+#ifdef CORAL_WIN7_COMPAT
+#include "securityattribute.h"
+#include "win7_security_checks.h"
+#endif
 
 #define CHECK(condition) do { if (!(condition)) { std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #condition); std::abort(); } } while (0)
 
@@ -280,6 +284,12 @@ static void InitLifecycle()
 
 int main()
 {
+#ifdef CORAL_WIN7_COMPAT
+    CSecurityAttribute service;
+    PSECURITY_ATTRIBUTES attributes = service;
+    CHECK(coral::testing::win7_permissions(attributes->lpSecurityDescriptor,
+        coral::testing::Win7Object::ServicePipe));
+#endif
     Codec();
     InitLifecycle();
     ServerSafety();

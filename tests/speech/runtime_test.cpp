@@ -37,7 +37,11 @@ void save(HWND window,const std::filesystem::path& path) {
 }
 int main(int argc,char** argv) {
     try {
+#ifdef CORAL_WIN7_COMPAT
+        require(IsProcessDPIAware() != FALSE, "Missing system DPI awareness manifest");
+#else
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+#endif
         const bool installed_ime=argc>2&&std::string(argv[2])=="interactive-ime";
         // 默认只验证语音适配，避免加载现用输入法或改动其用户数据；兼容性检查单独显式运行。
         if(!installed_ime)require(ImmDisableIME(GetCurrentThreadId())!=FALSE,"Cannot isolate installed IME from owned fixtures");
@@ -54,6 +58,9 @@ int main(int argc,char** argv) {
         SpeechSettings settings;TencentCredentials credentials;
         std::atomic<unsigned> captures{0},recognitions{0};std::atomic<bool> recording{false},late{false},recognizing{false};
         bool microphone=true,clipboard_busy=false,empty=false,network_failure=false;std::wstring copied;unsigned copies=0;
+#ifdef CORAL_WIN7_COMPAT
+        bool tls_failure = false;
+#endif
         SpeechServices services;services.instance_name=L"CoralSpeechTest-"+std::to_wstring(GetCurrentProcessId());
         services.enable_keyboard=false;services.enable_text_insertion=interactive;
         services.settings=[&]{return settings;};services.credentials=[&]{return credentials;};
@@ -68,6 +75,9 @@ int main(int argc,char** argv) {
         services.recognize=[&](const AudioClip& audio,const TencentCredentials& key,const RequestControl& control){
             ++recognitions;recognizing=true;require(audio.sample_rate==16000&&key.secret_id=="fixture-id","Wrong Windows-to-core request");
             while(late&&!control.cancelled->load())std::this_thread::sleep_for(std::chrono::milliseconds(5));
+#ifdef CORAL_WIN7_COMPAT
+            if (tls_failure) { recognizing = false; return Result{Failure::kSecureConnection}; }
+#endif
             Result result;result.failure=network_failure?Failure::kNetwork:Failure::kNone;result.text=empty?"":"语音输入已接通。";recognizing=false;return result;
         };
         // 真实注入仅用于显式交互验收，并且只能向本测试创建的窗口发送。
@@ -86,6 +96,14 @@ int main(int argc,char** argv) {
         microphone=true;begin();pump(runtime,[&]{return recording.load();});HWND window=runtime.window();
         require((GetWindowLongPtrW(window,GWL_EXSTYLE)&WS_EX_NOACTIVATE)&&!GetWindow(window,GW_CHILD),"Widget has focusable controls");
         RECT rect{};GetClientRect(window,&rect);require(rect.right<=112&&rect.bottom<=112,"Widget is not compact");
+#ifdef CORAL_WIN7_COMPAT
+        HDC screen = GetDC(window);
+        require(screen != nullptr, "Cannot query speech widget DPI");
+        const int initial_dpi = GetDeviceCaps(screen, LOGPIXELSX);
+        ReleaseDC(window, screen);
+        require(initial_dpi > 0 && rect.right == MulDiv(56, initial_dpi, 96) &&
+            rect.bottom == rect.right, "Initial speech widget size differs from system DPI");
+#endif
         if(interactive)require(GetForegroundWindow()==editor&&GetFocus()==edit,"Widget stole input focus");
         auto count=captures.load();begin();wait(runtime,100);require(captures==count&&recognitions==0,"Hold repeated or recognized before release");save(window,output/"recording.png");
         late=true;end();pump(runtime,[&]{return recognizing.load();});wait(runtime,80);require(copies==0,"Recognition delivered prematurely");save(window,output/"recognizing.png");late=false;
@@ -120,6 +138,15 @@ int main(int argc,char** argv) {
         clipboard_busy=false;SendMessageW(window,WM_LBUTTONUP,0,0);pump(runtime,[&]{return copies==copy_count+1;});require(!runtime.busy(),"Copy retry retained busy state");
         copy_count=copies;network_failure=true;begin();pump(runtime,[&]{return recording.load();});end();pump(runtime,[&]{return !runtime.busy();});
         require(copies==copy_count&&text(window).find(L"网络连接失败")!=std::wstring::npos,"Recognition failure overwrote clipboard");network_failure=false;completed=recognitions.load();
+#ifdef CORAL_WIN7_COMPAT
+        tls_failure = true;
+        begin(); pump(runtime,[&]{return recording.load();}); end();
+        pump(runtime,[&]{return !runtime.busy();});
+        require(copies == copy_count && text(window).find(L"TLS 1.2") != std::wstring::npos,
+            "TLS error should explain the failure without overwriting the clipboard");
+        tls_failure = false;
+        completed = recognitions.load();
+#endif
         settings.enabled=false;credentials={};runtime.open(true);pump(runtime,[&]{return !runtime.busy()&&text(window).find(L"麦克风正常")!=std::wstring::npos;});require(recognitions==completed,"Microphone test uploaded audio");save(window,output/"microphone-test.png");
         wait(runtime,3250);require(!IsWindowVisible(window),"Toast did not dismiss");
         // 先让编辑控件退出文本服务焦点，再销毁自有窗口，最后结束运行时和 COM。

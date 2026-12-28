@@ -10,6 +10,11 @@ set(BUILD_CURL_EXE OFF CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 set(BUILD_STATIC_LIBS ON CACHE BOOL "" FORCE)
 set(BUILD_TESTING OFF) # Only disable curl tests in this directory scope.
+if(CORAL_WIN7_COMPAT)
+    # 仅在本目录树覆盖 curl 的 SDK 目标，普通版继续使用原始缓存值。
+    set(CURL_TARGET_WINDOWS_VERSION "" CACHE STRING "Minimum target Windows version as hex string")
+    set(CURL_TARGET_WINDOWS_VERSION "0x0601")
+endif()
 set(CURL_ENABLE_SSL ON CACHE BOOL "" FORCE)
 set(CURL_USE_SCHANNEL ON CACHE BOOL "" FORCE)   # Windows 原生 TLS
 set(CURL_USE_OPENSSL OFF CACHE BOOL "" FORCE)

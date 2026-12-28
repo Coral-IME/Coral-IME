@@ -1,5 +1,8 @@
 #include "pch.h"
 #include "textservice.h"
+#ifdef CORAL_WIN7_COMPAT
+#include "../../common/win7_dpi.h"
+#endif
 #include "tsfapi.h"
 #include "editsession.h"
 #include "coreapi.h"
@@ -68,10 +71,14 @@ HRESULT CTextService::FinalConstruct()
 	m_pCompartmentEventSink = new CCompartmentEventSink(this);
 	m_preAscIIMode = -1;
 
+#ifdef CORAL_WIN7_COMPAT
+    g_fGetDpiForWindow = coral::win32::win7::window_dpi;
+#else
 	HMODULE user32 = ::GetModuleHandleW(L"User32.dll");
 	if (user32)
 		g_fGetDpiForWindow = reinterpret_cast<GET_DPI_FOR_WINDOW>(
 			::GetProcAddress(user32, "GetDpiForWindow"));
+#endif
 
 	return S_OK;
 }

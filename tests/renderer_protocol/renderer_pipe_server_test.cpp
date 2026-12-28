@@ -3,6 +3,9 @@
 #include "../../src/platform/windows/ipc/common/pipeio.h"
 #include <iostream>
 #include <stdexcept>
+#ifdef CORAL_WIN7_COMPAT
+#include "../ipc/win7_security_checks.h"
+#endif
 
 namespace {
 using coral::renderer_ipc::Message;
@@ -114,6 +117,14 @@ void wait_action_taken(std::uint64_t client_id) {
 int main() {
     try {
         g_generation = 123456;
+#ifdef CORAL_WIN7_COMPAT
+        LocalMemory descriptor;
+        SECURITY_ATTRIBUTES attributes{};
+        require(BuildPipeSecurity(attributes, descriptor), "build renderer security");
+        require(coral::testing::win7_permissions(attributes.lpSecurityDescriptor,
+            coral::testing::Win7Object::UserPipe, coral::renderer_ipc::UsesHighIntegrityRenderer()),
+            "renderer pipe user, system and integrity isolation");
+#endif
         const std::wstring name = L"\\\\.\\pipe\\Coral.RendererPipeTest." + std::to_wstring(GetCurrentProcessId());
         RendererPipeServer server;
         require(server.start(name), "start production pipe pool");

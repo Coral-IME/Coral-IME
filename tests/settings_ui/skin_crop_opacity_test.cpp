@@ -39,7 +39,11 @@ void CheckGlyphWeight(HWND window) {
         // 独立的原生白底黑字参考渲染，字体度量完全一致。
         Canvas reference(512, 128);
         reference.surface().fill(0xFFFFFFFF);
+#ifdef CORAL_WIN7_COMPAT
+        ScopedFont font(L"Microsoft YaHei UI", MulDiv(size, coral::win32::win7::system_dpi(), 96),
+#else
         ScopedFont font(L"Microsoft YaHei UI", MulDiv(size, GetDpiForWindow(window), 96),
+#endif
             FW_NORMAL, ANTIALIASED_QUALITY);
         const auto previous = SelectObject(reference.dc(), font.get());
         SetBkMode(reference.dc(), TRANSPARENT);

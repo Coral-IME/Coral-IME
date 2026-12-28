@@ -21,6 +21,10 @@ on:
         description: '公开发布后同步官网安装包与客户端更新服务'
         type: boolean
         default: true
+      win7_only:
+        description: '只发布 Windows 7 SP1 x64 兼容版，可与已发布的普通版使用相同版本号'
+        type: boolean
+        default: false
       release_description:
         description: '官网及客户端显示的简短更新说明'
         type: string
@@ -55,7 +59,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     needs: checks
     runs-on: windows-2022
-    timeout-minutes: 35
+    timeout-minutes: 65
     steps:
       - name: Preserve repository file bytes
         run: git config --global core.autocrlf false
@@ -151,6 +155,15 @@ jobs:
           --runtime-dir build/official-runtime --output-dir build/official-package
           --precompiled-tables-dir build/official-runtime/data/generallexicon --precompiled-tables-storage compact
           --version "$env:CORAL_CI_VERSION" --makensis "$env:CORAL_NSIS" --sign-mode None --service-launch --require-character-model --require-candidate-ranker --require-sentence-model
+      - name: Compile Windows 7 installer
+        uses: ./.github/actions/package-win7
+        with:
+          version: ${{ inputs.version }}
+          model-mode: ${{ steps.data.outputs.mode }}
+          source-dir: build/official-inputs/source
+          runtime-dir: build/official-runtime
+          output-dir: build/official-win7-package
+          makensis: ${{ env.CORAL_NSIS }}
       - name: Record source and checksums
         env:
           RELEASE_DESCRIPTION: ${{ inputs.release_description }}
@@ -158,6 +171,7 @@ jobs:
           python tools/release/demo_release.py bundle --edition official
           --data-lock resources/official-data.json --test-summary build/official-checks/summary.json
           --package-dir build/official-package --output-dir build/official-release
+          --win7-package-dir build/official-win7-package --runtime-dir build/official-runtime
           --version "$env:CORAL_CI_VERSION" --source-sha "$env:GITHUB_SHA"
           --repository "$env:GITHUB_REPOSITORY"
           --run-url "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
@@ -199,6 +213,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           SOURCE_SHA: ${{ github.sha }}
           PUBLISH_RELEASE: ${{ inputs.publish_release }}
+          WIN7_ONLY: ${{ inputs.win7_only }}
         run: |
           release_args=(--draft --prerelease --latest=false)
           RELEASE_TAG="v$CORAL_CI_VERSION-rc.${{ github.run_id }}"
@@ -206,7 +221,21 @@ jobs:
             RELEASE_TAG="v$CORAL_CI_VERSION"
             release_args=(--latest)
           fi
-          gh release create "$RELEASE_TAG" dist/*.exe dist/SHA256SUMS.txt dist/BUILD_INFO.json dist/package-manifest.json dist/RELEASE_NOTES.md \
+          if [ "$WIN7_ONLY" = "true" ]; then
+            RELEASE_TAG="win7-v$CORAL_CI_VERSION"
+            release_args=(--latest=false)
+            if [ "$PUBLISH_RELEASE" != "true" ]; then
+              RELEASE_TAG+="-rc.${{ github.run_id }}"
+              release_args+=(--draft --prerelease)
+            fi
+            installer="coralpinyin-win7-sp1-x64-test-$CORAL_CI_VERSION.exe"
+            (cd dist && sha256sum "$installer" win7-manifest.json > SHA256SUMS-win7.txt)
+            gh release create "$RELEASE_TAG" "dist/$installer" dist/SHA256SUMS-win7.txt dist/win7-manifest.json dist/BUILD_INFO.json \
+              --target "$SOURCE_SHA" --title "珊瑚输入法 Windows 7 SP1 x64 兼容测试版 $CORAL_CI_VERSION" \
+              --notes "Windows 7 SP1 x64 兼容测试版。需全新安装，后续版本请手动更新。" "${release_args[@]}"
+            exit
+          fi
+          gh release create "$RELEASE_TAG" dist/*.exe dist/SHA256SUMS.txt dist/BUILD_INFO.json dist/*manifest.json dist/RELEASE_NOTES.md \
             --target "$SOURCE_SHA" --title "珊瑚输入法 正式词库测试版 $CORAL_CI_VERSION" \
             --notes-file dist/RELEASE_NOTES.md "${release_args[@]}"
 
@@ -215,7 +244,7 @@ jobs:
     if: inputs.publish_release && inputs.sync_website && github.ref == 'refs/heads/main'
     needs: release
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -227,10 +256,20 @@ jobs:
         with:
           name: coral-pinyin-official-installer
           path: dist
-      - name: Upload and publish verified package
+      - name: Upload and publish verified standard package
+        if: ${{ !inputs.win7_only }}
         env:
           CORAL_RELEASE_API_KEY: ${{ secrets.CORAL_RELEASE_API_KEY }}
           RELEASE_DESCRIPTION: ${{ inputs.release_description }}
         run: >-
           python tools/release/publish_website.py --release-dir dist
           --version "$env:CORAL_CI_VERSION" --description "$env:RELEASE_DESCRIPTION"
+      - name: Upload and publish verified Win7 package
+        env:
+          CORAL_RELEASE_API_KEY: ${{ secrets.CORAL_RELEASE_API_KEY }}
+          RELEASE_DESCRIPTION: ${{ inputs.release_description }}
+          WIN7_ONLY: ${{ inputs.win7_only }}
+        run: |
+          $tag = if ($env:WIN7_ONLY -eq 'true') { 'win7-v' } else { 'v' }
+          python tools/release/publish_website.py --release-dir dist --platform windows-7-sp1-x64 `
+            --tag-prefix "$tag" --version "$env:CORAL_CI_VERSION" --description "$env:RELEASE_DESCRIPTION"

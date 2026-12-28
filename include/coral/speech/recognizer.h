@@ -14,7 +14,11 @@ constexpr std::size_t kMaxResponseBytes = 1024 * 1024;
 enum class AudioFormat { kWav, kPcm };
 enum class Failure {
     kNone, kInvalidAudio, kMissingCredentials, kCancelled, kTimeout,
+#ifdef CORAL_WIN7_COMPAT
+    kNetwork, kHttp, kCredentials, kRejected, kInvalidResponse, kInternal, kSecureConnection
+#else
     kNetwork, kHttp, kCredentials, kRejected, kInvalidResponse, kInternal
+#endif
 };
 struct AudioClip {
     std::vector<std::uint8_t> bytes;

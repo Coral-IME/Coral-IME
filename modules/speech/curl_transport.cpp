@@ -1,5 +1,8 @@
 #include "tencent_protocol.h"
 #include <curl/curl.h>
+#ifdef CORAL_WIN7_COMPAT
+#include "coral/net/win7_https.h"
+#endif
 #include <algorithm>
 #include <chrono>
 #include <limits>
@@ -44,6 +47,9 @@ HttpResponse send_https(const HttpRequest& request, const RequestControl& contro
     }
     const auto timeout = static_cast<long>(control.timeout.count());
     const bool configured =
+#ifdef CORAL_WIN7_COMPAT
+        coral::net::win7::configure_https(transfer.easy) &&
+#endif
         curl_easy_setopt(transfer.easy, CURLOPT_URL, request.url.c_str()) == CURLE_OK &&
         curl_easy_setopt(transfer.easy, CURLOPT_PROTOCOLS_STR, "https") == CURLE_OK &&
         curl_easy_setopt(transfer.easy, CURLOPT_FOLLOWLOCATION, 0L) == CURLE_OK &&
@@ -71,6 +77,10 @@ HttpResponse send_https(const HttpRequest& request, const RequestControl& contro
             if (message->msg != CURLMSG_DONE) continue;
             if (transfer.overflow) return {Failure::kInvalidResponse};
             if (message->data.result == CURLE_OPERATION_TIMEDOUT) return {Failure::kTimeout};
+#ifdef CORAL_WIN7_COMPAT
+            if (coral::net::win7::secure_connection_failed(message->data.result))
+                return {Failure::kSecureConnection};
+#endif
             if (message->data.result != CURLE_OK) return {Failure::kNetwork};
             long status = 0;
             if (curl_easy_getinfo(transfer.easy, CURLINFO_RESPONSE_CODE, &status) != CURLE_OK) return {Failure::kNetwork};

@@ -8,6 +8,10 @@
 #include <atomic>
 #include <chrono>
 #include <curl/curl.h>
+#ifdef CORAL_WIN7_COMPAT
+#include "coral/net/win7_https.h"
+#include <filesystem>
+#endif
 #include <cstdlib>
 #include <fstream>
 #include <mutex>
@@ -40,6 +44,9 @@ bool ensureGlobalInit()
 
 NetError mapCurlError(CURLcode code)
 {
+#ifdef CORAL_WIN7_COMPAT
+    if (coral::net::win7::secure_connection_failed(code)) return NetError::SslError;
+#endif
     switch (code) {
     case CURLE_OPERATION_TIMEDOUT: return NetError::Timeout;
     case CURLE_COULDNT_CONNECT:    return NetError::ConnectionRefused;
@@ -99,6 +106,17 @@ public:
                 result = NetResult(false, NetError::Unknown, 0, "curl_easy_init failed");
                 break;
             }
+#ifdef CORAL_WIN7_COMPAT
+            // 目录请求和下载都在打开本地文件前完成校验，禁止重定向到明文地址。
+            if (!m_options.verifyPeer || m_options.url.compare(0, 8, "https://") != 0 ||
+                m_options.url.find('\0') != std::string::npos ||
+                !coral::net::win7::configure_https(m_curl) ||
+                curl_easy_setopt(m_curl, CURLOPT_URL, m_options.url.c_str()) != CURLE_OK ||
+                curl_easy_setopt(m_curl, CURLOPT_MAXREDIRS, 5L) != CURLE_OK) {
+                result = NetResult(false, NetError::SslError, 0, "HTTPS configuration rejected");
+                break;
+            }
+#endif
             if (!setup(m_curl, result))
                 break;
             CURLcode rc = curl_easy_perform(m_curl);
@@ -353,7 +371,16 @@ public:
 protected:
     bool setup(CURL* curl, NetResult& result) override
     {
+#ifdef CORAL_WIN7_COMPAT
+        try {
+            m_file.open(std::filesystem::u8path(m_localPath), std::ios::binary | std::ios::trunc);
+        } catch (const std::exception&) {
+            result = NetResult(false, NetError::IOError, 0, "invalid local path");
+            return false;
+        }
+#else
         m_file.open(m_localPath, std::ios::binary | std::ios::trunc);
+#endif
         if (!m_file.is_open()) {
             result = NetResult(false, NetError::IOError, 0,
                                "cannot open file: " + m_localPath);

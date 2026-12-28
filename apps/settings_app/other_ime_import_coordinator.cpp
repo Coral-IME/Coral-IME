@@ -52,8 +52,17 @@ namespace
                 const auto subkey = L"Software\\Python\\PythonCore\\" + version + L"\\InstallPath";
                 wchar_t value[32768]{};
                 DWORD size = sizeof(value);
+#ifdef CORAL_WIN7_COMPAT
+                HKEY install = nullptr;
+                if (RegOpenKeyExW(root, subkey.c_str(), 0, KEY_QUERY_VALUE | view, &install) != ERROR_SUCCESS)
+                    continue;
+                const auto status = RegGetValueW(install, nullptr, nullptr, RRF_RT_REG_SZ, nullptr, value, &size);
+                RegCloseKey(install);
+                if (status == ERROR_SUCCESS)
+#else
                 if (RegGetValueW(root, subkey.c_str(), nullptr, RRF_RT_REG_SZ |
                     (view == KEY_WOW64_64KEY ? RRF_SUBKEY_WOW6464KEY : RRF_SUBKEY_WOW6432KEY), nullptr, value, &size) == ERROR_SUCCESS)
+#endif
                 {
                     for (const auto* name : { L"pythonw.exe", L"python.exe" })
                     {
@@ -101,7 +110,11 @@ bool OtherImeImportCoordinator::start(HWND owner, const std::filesystem::path& o
     const auto python = find_python();
     if (python.empty())
     {
+#ifdef CORAL_WIN7_COMPAT
+        error = L"Win7 迁移工具需要带 Tkinter 的 Python 3.8。已有 TSV 可直接用“导入词库”，无需 Python。";
+#else
         error = L"此工具需要 Python 3（含 Tkinter 窗口组件）。请安装 Python 后重试；已有 TSV 可直接使用“导入词库”。";
+#endif
         return false;
     }
     std::wstring command = quote_argument(python.wstring()) + L" " + quote_argument(script.wstring()) +
@@ -112,7 +125,11 @@ bool OtherImeImportCoordinator::start(HWND owner, const std::filesystem::path& o
     if (!CreateProcessW(python.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
         nullptr, script.parent_path().c_str(), &startup, &process))
     {
+#ifdef CORAL_WIN7_COMPAT
+        error = L"无法启动迁移工具。请检查 Python 3.8 和 Tkinter，或在其他电脑导出 TSV 后导入。";
+#else
         error = L"无法打开 Python 迁移工具。请检查 Python 是否安装完整，也可先单独运行工具后导入 TSV。";
+#endif
         return false;
     }
     CloseHandle(process.hThread);

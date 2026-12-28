@@ -55,6 +55,7 @@ CSecurityAttribute::CSecurityAttribute()
     if (::IsWindowsVistaOrGreater())
     {
         CString strSD;
+#ifndef CORAL_WIN7_COMPAT
         if (::IsWindows8OrGreater())
         {
             strSD =
@@ -68,6 +69,7 @@ CSecurityAttribute::CSecurityAttribute()
 				strSD += (L"(A;;GA;;;" + packageSid + L")").c_str();
         }
         else
+#endif
         {
             strSD =
                 LOW_INTEGRITY_SDDL_SACL

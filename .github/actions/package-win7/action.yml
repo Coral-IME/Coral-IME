@@ -1,0 +1,109 @@
+name: Package Windows 7 installer
+description: Build and verify a standalone Windows 7 SP1 x64 installer with v142
+inputs:
+  version:
+    description: Four-part application version
+    required: true
+  model-mode:
+    description: Locked runtime mode or demo
+    required: true
+  source-dir:
+    description: Source inputs for runtimes built from CSV
+    required: true
+  runtime-dir:
+    description: Verified runtime used in the modern installer
+    required: true
+  output-dir:
+    description: Empty directory for the Win7 installer
+    required: true
+  makensis:
+    description: Absolute path to makensis.exe
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Prepare Win7 build tools
+      shell: pwsh
+      run: |
+        $vs = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer'
+        $instance = & "$vs/vswhere.exe" -version '[17.0,18.0)' -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if (-not $instance) { throw 'Visual Studio 2022 was not found.' }
+        $vc = Join-Path $instance 'VC/Tools/MSVC'
+        $atl = Get-ChildItem -Path "$vc/14.29.*/atlmfc/include/atlbase.h" -ErrorAction SilentlyContinue
+        if (-not $atl) {
+          $config = 'modify --installPath "' + $instance + '" --add Microsoft.VisualStudio.Component.VC.14.29.16.11.x86.x64 --add Microsoft.VisualStudio.Component.VC.14.29.16.11.ATL --quiet --norestart'
+          $process = Start-Process -FilePath "$vs/setup.exe" -ArgumentList $config -Wait -PassThru -WindowStyle Hidden
+          if ($process.ExitCode -ne 0) { throw "Could not install the v142 tools and ATL ($($process.ExitCode))." }
+        }
+        $dumpbin = Get-ChildItem -Path "$vc/14.29.*/bin/Hostx64/x64/dumpbin.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $dumpbin -or -not (Get-ChildItem -Path "$vc/14.29.*/atlmfc/include/atlbase.h" -ErrorAction SilentlyContinue)) {
+          throw 'The v142 compiler and ATL are required.'
+        }
+        "CORAL_WIN7_DUMPBIN=$($dumpbin.FullName)" >> $env:GITHUB_ENV
+        # 使用 Visual Studio 2019 产品目录中固定的离线发行文件。打包时验证两份摘要。
+        $redist = New-Item -ItemType Directory build/ci-win7-redist
+        $urls = @{
+          x86 = 'https://download.visualstudio.microsoft.com/download/pr/8a78e61f-9368-484b-b0c1-5628ff392121/38C9437E6E9EF1DB2671B3F0C879FEBEC08521BD2C23231199F626B69AE1C65E/VC_redist.x86.exe'
+          x64 = 'https://download.visualstudio.microsoft.com/download/pr/42de42c8-73a3-4eb3-9fde-3b6896ea051c/6AFAE68A783F11292149175844AED0E2CE3F247BC0250F6CB18C931295B3F399/VC_redist.x64.exe'
+        }
+        foreach ($arch in $urls.Keys) {
+          Invoke-WebRequest -Uri $urls[$arch] -OutFile (Join-Path $redist.FullName "vc_redist.$arch.exe") -TimeoutSec 120
+        }
+
+    - name: Build Win7 programs and both TSF architectures
+      shell: pwsh
+      env:
+        CORAL_WIN7_VERSION: ${{ inputs.version }}
+      run: |
+        $python = (Get-Command python).Source
+        foreach ($arch in 'x64','Win32') {
+          $tree = "build/ci-win7-$arch"
+          cmake -S . -B $tree -G "Visual Studio 17 2022" -A $arch -T "v142,version=14.29" `
+            -DCMAKE_SYSTEM_VERSION=10.0.19041.0 "-DCORAL_APP_VERSION=$env:CORAL_WIN7_VERSION" `
+            -DCORAL_WIN7_COMPAT=ON -DCORAL_ENABLE_UPDATES=OFF "-DPython3_EXECUTABLE=$python" `
+            -DBUILD_TESTING=OFF -DCORAL_BUILD_DEMO_DATA=OFF `
+            -DCORAL_ENABLE_CHARACTER_MODEL=ON -DCORAL_CHARACTER_RERANK_PATHS=8 -DCORAL_CHARACTER_RERANK_THRESHOLD=2
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $targets = if ($arch -eq 'Win32') { @('--target', 'coraltsf32') } else { @() }
+          cmake --build $tree --config Release --parallel 2 @targets -- /nr:false
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        }
+
+    - name: Compile and verify the Win7 installer
+      shell: pwsh
+      env:
+        CORAL_WIN7_VERSION: ${{ inputs.version }}
+        CORAL_WIN7_MODE: ${{ inputs.model-mode }}
+        CORAL_WIN7_RUNTIME: ${{ inputs.runtime-dir }}
+        CORAL_WIN7_SOURCE: ${{ inputs.source-dir }}
+        CORAL_WIN7_PACKAGE_DIR: ${{ inputs.output-dir }}
+        CORAL_MAKENSIS: ${{ inputs.makensis }}
+      run: |
+        $runtime = $env:CORAL_WIN7_RUNTIME
+        $options = @()
+        if ($env:CORAL_WIN7_MODE -eq 'independent-word-pair-bonus') {
+          $options = @('--tables', "$runtime/data/generallexicon")
+        } elseif ($env:CORAL_WIN7_MODE -in @('demo', 'explicit-reuse')) {
+          $record = Get-Content "$runtime/build-record.json" -Raw | ConvertFrom-Json
+          $runtime = 'build/ci-win7-runtime'
+          $bin = 'build/ci-win7-x64/coralpinyin/Release'
+          $models = @()
+          if ($env:CORAL_WIN7_MODE -eq 'explicit-reuse') {
+            $dir = Join-Path (Split-Path $env:CORAL_WIN7_SOURCE) 'models'
+            $models = @('--model-dir', $dir, '--character-model', "$dir/character_model.coral")
+          } else {
+            $options = @('--demo')
+          }
+          python tools/data/build_runtime.py --source-dir "$env:CORAL_WIN7_SOURCE" --output-dir $runtime `
+            --resource-compiler "$bin/coral_resource_compiler.exe" --lexicon-builder "$bin/coral_lexicon_builder.exe" `
+            --bundle-decoder "$bin/coral_bundle_decoder.exe" --data-version $record.data_version --engine-version "$env:GITHUB_SHA" @models
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        } else {
+          throw 'Unexpected runtime model mode.'
+        }
+        python tools/release/package_win7.py --x64 build/ci-win7-x64 --x86 build/ci-win7-Win32 --runtime $runtime `
+          --redist build/ci-win7-redist --dumpbin "$env:CORAL_WIN7_DUMPBIN" --makensis "$env:CORAL_MAKENSIS" `
+          --output "$env:CORAL_WIN7_PACKAGE_DIR" --version "$env:CORAL_WIN7_VERSION" @options
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        $env:CORAL_7ZIP = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
+        python tests/release/test_win7_package.py -v

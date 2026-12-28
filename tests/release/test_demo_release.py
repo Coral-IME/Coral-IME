@@ -35,10 +35,10 @@ class DemoReleaseTest(unittest.TestCase):
         (self.package / 'package-manifest.json').write_text(
             json.dumps(self.manifest), encoding='utf-8')
 
-    def bundle(self):
+    def bundle(self, **options):
         RELEASE.bundle(self.package, self.output, '0.0.0.0', 'a' * 40,
                        'Coral-IME/Coral-IME',
-                       'https://github.com/Coral-IME/Coral-IME/actions/runs/123')
+                       'https://github.com/Coral-IME/Coral-IME/actions/runs/123', **options)
 
     def test_version_boundaries(self):
         for value in ('0.0.0.0', '1.0.0.3', '65535.65535.65535.65535'):
@@ -65,6 +65,41 @@ class DemoReleaseTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'SHA-256'):
             self.bundle()
         self.assertFalse(self.output.exists())
+
+    def test_windows_installers_are_separate_downloads(self):
+        win7, runtime = self.root / 'win7', self.root / 'runtime'
+        (win7 / 'stage').mkdir(parents=True)
+        runtime.mkdir()
+        tables = {f'data/generallexicon/{name}.coral': {'sha256': 'test', 'size': 7}
+                  for name in ('mainlexicon', 'languagemodel')}
+        runtime_manifest = runtime / 'runtime-manifest.json'
+        runtime_manifest.write_text(json.dumps({'files': tables}), encoding='utf-8')
+        self.manifest.update({'files': {}, 'runtime_manifest_sha256': RELEASE.digest(runtime_manifest)})
+        self.write_manifest()
+        (win7 / 'stage/package-manifest.json').write_text(json.dumps(self.manifest), encoding='utf-8')
+        installer = win7 / 'coralpinyin-win7-sp1-x64-demo-0.0.0.0.exe'
+        installer.write_bytes(b'win7 fixture')
+        manifest = {'version': '0.0.0.0', 'edition': 'demo', 'updates': False, 'files': tables,
+                    'runtime_manifest_sha256': self.manifest['runtime_manifest_sha256'],
+                    'installer_sha256': RELEASE.digest(installer)}
+        win7_manifest = win7 / 'win7-manifest.json'
+        for key, value in (('version', '1.0.0.0'), ('edition', 'test'), ('updates', True),
+                           ('files', {}), ('installer_sha256', 'stale')):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                win7_manifest.write_text(json.dumps({**manifest, key: value}), encoding='utf-8')
+                self.bundle(win7_package_dir=win7, runtime_dir=runtime)
+            self.assertFalse(self.output.exists())
+        win7_manifest.write_text(json.dumps(manifest), encoding='utf-8')
+        self.bundle(win7_package_dir=win7, runtime_dir=runtime)
+        info = json.loads((self.output / 'BUILD_INFO.json').read_text(encoding='utf-8'))
+        self.assertEqual(info['installer']['sha256'], RELEASE.digest(self.installer))
+        self.assertEqual(info['win7_installer']['name'], installer.name)
+        self.assertFalse(info['win7_installer']['automatic_updates'])
+        self.assertEqual({path.name for path in self.output.glob('*.exe')},
+                         {info['installer']['name'], installer.name})
+        self.assertEqual((self.output / installer.name).read_bytes(), installer.read_bytes())
+        self.assertIn(installer.name, (self.output / 'RELEASE_NOTES.md').read_text(encoding='utf-8'))
+        self.assertIn(installer.name, (self.output / 'SHA256SUMS.txt').read_text(encoding='utf-8'))
 
     def test_release_description_is_recorded_and_checksummed(self):
         description = '修复宿主激活崩溃与正常简拼被纠错覆盖。'
