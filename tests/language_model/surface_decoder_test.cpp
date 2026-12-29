@@ -40,7 +40,7 @@ double step(uint32_t previous, const Edge& edge) {
 }
 double decode(const std::vector<Edge>& edges, int length, uint32_t condition,
     float influence, const coral::phonetics::ContextScorer& model, std::string* first = nullptr,
-    int penalty_mode = 0, bool smart_candidates = true) {
+    int penalty_mode = 0, bool smart_candidates = true, std::string_view context = {}) {
     coral::phonetics::support::ParseArenaScope arena;
     coral::phonetics::LexiconCatalog lexicon;
     coral::phonetics::CandidateLattice lattice;
@@ -62,6 +62,7 @@ double decode(const std::vector<Edge>& edges, int length, uint32_t condition,
     decoder.set_condition_id(condition, influence);
 #if CORAL_ENABLE_CHARACTER_MODEL
     decoder.set_smart_candidates(smart_candidates);
+    decoder.set_character_context(context);
 #endif
     if (!decoder.init(lattice, model)) throw std::runtime_error("Cannot initialize decoder");
     vector<coral::phonetics::CandidateResult> solutions;
@@ -194,7 +195,9 @@ static bool check_sentence_search(const std::filesystem::path& directory,
     request.pinyin = "zaizaizaizai";
     request.end = 2;
     request.graph = {{7, 0, 1, 0, -1, "再在"}, {9, 1, 2, 0, -1, "在在"}};
-    request.paths = {{"在在在在", -500, {}}};
+    request.paths.emplace_back();
+    request.paths.back().text = "在在在在";
+    request.paths.back().base = -500;
     {
         request.model = std::make_shared<SentenceModel>(file);
         if (!request.model->rerank(request, *neural, {}) || request.winner.text != "再在在在" ||
@@ -319,6 +322,12 @@ int main(int argc, char** argv) {
             {
                 CharacterRerankScope capture(batch);
                 decoder.rerank_segment("za", items);
+                decoder.set_character_context("他在推，");
+                decoder.rerank_segment("zai", items);
+                decoder.set_character_context("甲");
+                items[0].is_fixed_candidate = 1;
+                decoder.rerank_segment("zai", items);
+                items[0].is_fixed_candidate = 0;
                 if (!batch.empty()) return 51;
                 decoder.rerank_segment("zai", items);
             }
@@ -357,6 +366,16 @@ int main(int argc, char** argv) {
         const int long_length = std::max(4, CORAL_CHARACTER_RERANK_THRESHOLD + 1);
         std::vector<Edge> long_edges{{0,1,12,-1.f},{0,1,13,-1.f}};
         for (int at = 1; at < long_length; ++at) long_edges.push_back({at,at+1,12,-1.f});
+        // 标点阻断逐段评分时，仍应保留普通组句重排。
+        if (long_length <= 7 && CORAL_CHARACTER_RERANK_PATHS > 1) {
+            using namespace coral::language_model;
+            CharacterRerankBatch batch;
+            CharacterRerankScope capture(batch);
+            decode(long_edges, long_length, kInvalidPhraseId, 1.f, model, &first, 0, true, "甲，");
+            if (batch.empty() || batch.front().segment) {
+                std::cerr << "Punctuation suppressed ordinary sentence reranking"; return 55;
+            }
+        }
         {
             std::vector<Edge> many_paths;
             for (int at = 0; at < 4; ++at)

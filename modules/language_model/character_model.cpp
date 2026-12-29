@@ -180,6 +180,84 @@ struct CharacterModel::Impl {
         const double normalizer = maximum + std::log(total);
         for (float& value : state.next) value = float(value - normalizer);
     }
+
+    bool context_tokens(std::string_view text, std::vector<uint32_t>& history) const {
+        if (!decode(text, history)) return false;
+        // 从末尾回查，遇到首个未知字就停止。位置编码、话题和权重必须使用同一段历史。
+        const auto end = history.size();
+        size_t start = end;
+        while (start > 0 && end - start < 32) {
+            const auto found = tokens.find(history[start - 1]);
+            if (found == tokens.end()) break;
+            history[--start] = found->second;
+        }
+        history.erase(history.begin(), history.begin() + start);
+        return true;
+    }
+
+    // 只在双字同音词难分时，用同一个模型复核较早的话题。反向试算使用独立状态，
+    // 绝不能把某个候选当成已上屏的前文写入共享缓存。
+    bool refine_topic(const std::vector<uint32_t>& history, const std::vector<std::string_view>& texts,
+        std::vector<double>& scores, const std::function<bool()>& cancelled) const {
+        constexpr size_t kLocalTail = 5;
+        constexpr size_t kMaxRivals = 4;
+        if (history.size() < kLocalTail + 2 || !std::isfinite(scores.front())) return true;
+
+        // 句首本来就常见的字不能代表话题。同一字只计一次，并限制罕见字的影响。
+        struct Anchor { uint32_t id; double weight; };
+        std::vector<Anchor> anchors;
+        double total = 0;
+        for (size_t i = 0; i + kLocalTail < history.size(); ++i) {
+            const auto id = history[i];
+            const double weight = std::clamp(-double(initial.next[id]) - 7.0, 0.0, 3.0);
+            if (weight <= 0 || std::any_of(anchors.begin(), anchors.end(),
+                    [id](const Anchor& anchor) { return anchor.id == id; })) continue;
+            anchors.push_back({id, weight});
+            total += weight;
+        }
+        if (anchors.size() < 2 || total < 3.0) return true;
+
+        // 只复核基础前四项里与正向最高分相差不超过三个对数单位的候选。
+        double best_forward = scores.front();
+        for (double value : scores) if (std::isfinite(value)) best_forward = std::max(best_forward, value);
+        std::vector<size_t> rivals;
+        for (size_t i = 0; i < std::min(kMaxRivals, texts.size()); ++i) {
+            if (std::isfinite(scores[i]) && scores[i] >= best_forward - 3.0) rivals.push_back(i);
+        }
+        if (rivals.size() < 2) return true;
+
+        size_t winner = 0;
+        double best = -std::numeric_limits<double>::infinity(), runner_up = best, support = 0;
+        std::vector<uint32_t> word;
+        for (size_t i : rivals) {
+            if (!decode(texts[i], word) || word.size() != 2) return true;
+            auto state = initial;
+            for (size_t j = 0; j < word.size(); ++j) {
+                if (cancelled && cancelled()) return false;
+                advance(state, tokens.at(word[j]), j + 1 == word.size());
+            }
+            // 比较候选后出现各话题字的对数概率与空前文基准，避免把常用字偏好重复计分。
+            double affinity = 0, positive = 0;
+            for (const auto& anchor : anchors) {
+                const double lift = double(state.next[anchor.id]) - initial.next[anchor.id];
+                if (!std::isfinite(lift)) return false;
+                affinity += anchor.weight * std::clamp(lift, -3.0, 3.0);
+                if (lift > 0) positive += anchor.weight;
+            }
+            affinity /= total;
+            if (affinity > best) {
+                runner_up = best;
+                best = affinity;
+                winner = i;
+                support = positive;
+            } else runner_up = std::max(runner_up, affinity);
+        }
+        // 话题只能支持一项明确胜出的备选，不因弱相关压低其他项或改写原词频。
+        const double gap = best - runner_up;
+        if (winner != 0 && best >= 1.0 && gap >= 1.0 && support * 3 >= total * 2)
+            scores[winner] += std::min(3.0, 2.0 * gap);
+        return true;
+    }
 };
 
 CharacterModel::CharacterModel() = default;
@@ -281,20 +359,29 @@ bool CharacterModel::load_file(const std::filesystem::path& path, std::string& e
     } catch (const std::exception& exception) { error = exception.what(); return false; }
 }
 
+std::size_t CharacterModel::context_length(std::string_view context) const {
+    std::vector<uint32_t> history;
+    return impl_ && impl_->context_tokens(context, history) ? history.size() : 0;
+}
+
 bool CharacterModel::score_candidates(std::string_view context, const std::vector<std::string_view>& texts,
     std::vector<double>& scores, const std::function<bool()>& cancelled) const {
+    return score_impl(context, texts, scores, cancelled, false);
+}
+
+bool CharacterModel::score_segment(std::string_view context, const std::vector<std::string_view>& texts,
+    std::vector<double>& scores, const std::function<bool()>& cancelled) const {
+    if (context.empty() || texts.size() < 2 || texts.size() > kMaxSegmentCandidates) return false;
+    return score_impl(context, texts, scores, cancelled, true);
+}
+
+bool CharacterModel::score_impl(std::string_view context, const std::vector<std::string_view>& texts,
+    std::vector<double>& scores, const std::function<bool()>& cancelled, bool segment) const {
     if (!impl_ || texts.size() > 128) return false;
     try {
         const auto& model = *impl_;
         std::vector<uint32_t> scalars, history;
-        if (!decode(context, scalars)) return false;
-        // 先截窗再处理未知字，窗口左移、回删或切换上文时绝不沿用不匹配的位置编码。
-        const size_t begin = scalars.size() > 32 ? scalars.size() - 32 : 0;
-        for (size_t i = begin; i < scalars.size(); ++i) {
-            const auto found = model.tokens.find(scalars[i]);
-            if (found == model.tokens.end()) history.clear();
-            else history.push_back(found->second);
-        }
+        if (!model.context_tokens(context, history) || (segment && history.empty())) return false;
         std::shared_ptr<const Impl::Prefix> cached;
         if (!history.empty()) {
             std::lock_guard<std::mutex> lock(model.prefix_mutex);
@@ -310,17 +397,25 @@ bool CharacterModel::score_candidates(std::string_view context, const std::vecto
         }
         if (consumed < history.size()) {
             if (cancelled && cancelled()) return false;
-            auto next = std::make_shared<Impl::Prefix>(Impl::Prefix{std::move(history), state});
+            auto next = std::make_shared<Impl::Prefix>(Impl::Prefix{history, state});
             std::lock_guard<std::mutex> lock(model.prefix_mutex);
             model.prefix = std::move(next);
         }
         struct Node { uint32_t token; std::vector<size_t> children, outputs; };
         std::vector<Node> nodes(1);
         std::vector<double> result(texts.size(), std::numeric_limits<double>::quiet_NaN());
+        size_t segment_size = 0;
         for (size_t output = 0; output < texts.size(); ++output) {
             if (cancelled && cancelled()) return false;
             if (!decode(texts[output], scalars) || scalars.empty() || scalars.size() > 64 ||
-                state.length + scalars.size() > model.positions) continue;
+                state.length + scalars.size() > model.positions) {
+                if (segment) return false;
+                continue;
+            }
+            if (segment) {
+                if (!output) segment_size = scalars.size();
+                if (segment_size > kMaxSegmentCharacters || segment_size != scalars.size()) return false;
+            }
             std::vector<uint32_t> ids;
             for (auto scalar : scalars) {
                 const auto found = model.tokens.find(scalar);
@@ -363,6 +458,7 @@ bool CharacterModel::score_candidates(std::string_view context, const std::vecto
             }
         };
         visit(0, 0);
+        if (segment_size == 2 && !model.refine_topic(history, texts, result, cancelled)) return false;
         if (cancelled && cancelled()) return false;
         scores = std::move(result); return true;
     } catch (const std::exception&) { return false; }

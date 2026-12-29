@@ -192,6 +192,11 @@ def main():
             for name, item in tables_info['files'].items():
                 if item['sha256'] != sentence_info['bindings'][name]:
                     raise ValueError('Sentence model and installer tables differ')
+        from official_data import SHORT_SENTENCE_NAME, validate_short_sentence_file
+        short_sentence_info = provenance.get('short_sentence_model')
+        short_sentence_file = runtime / 'data/generallexicon' / SHORT_SENTENCE_NAME
+        if short_sentence_info or short_sentence_file.exists():
+            validate_short_sentence_file(short_sentence_file, short_sentence_info)
         if args.makensis and not args.makensis.is_file():raise ValueError('NSIS compiler missing')
         root=output_path(args.output_dir,[args.build_dir,runtime,args.x86_tsf]+([args.precompiled_tables_dir] if tables_info else [])+
             ([args.compact_tables_bundle] if args.compact_tables_bundle else []),directory=True)
@@ -225,6 +230,10 @@ def main():
             shutil.copyfile(sentence_file, target)
             if digest(target) != sentence_info['sha256']:
                 raise ValueError('Sentence model changed during package collection')
+        if short_sentence_info:
+            target = general / SHORT_SENTENCE_NAME
+            shutil.copyfile(short_sentence_file, target)
+            validate_short_sentence_file(target, short_sentence_info)
         if tables_info:
             tables_info['storage']=args.precompiled_tables_storage
             if args.precompiled_tables_storage=='compact':
@@ -280,6 +289,7 @@ def main():
                 '-DPACKAGE_DIR='+str(package),'-DOUTPUT_FILE='+str(installer)]
             if character_info:command+=['-DCORAL_PACKAGE_CHARACTER_MODEL=1']
             if sentence_info:command+=['-DCORAL_PACKAGE_SENTENCE_MODEL=1']
+            if short_sentence_info:command+=['-DCORAL_PACKAGE_SHORT_SENTENCE_MODEL=1']
             if ranker_info:command+=['-DCORAL_PACKAGE_CANDIDATE_RANKER=1']
             if tables_info:command+=['-DCORAL_PACKAGE_PRECOMPILED_TABLES=1']
             if tables_info and args.precompiled_tables_storage=='compact':command+=['-DCORAL_PACKAGE_COMPACT_TABLES=1']
@@ -293,6 +303,7 @@ def main():
         record={'format_version':1,'complete':True,'version':args.version,'sign_mode':args.sign_mode,'installer_compiled':bool(installer),
             'edition':'demo' if args.demo else 'standard',
             'character_model':character_info, 'sentence_model':sentence_info,
+            'short_sentence_model':short_sentence_info,
             'candidate_ranker':ranker_info,'ranking_profile':provenance.get('ranking_profile'),
             'precompiled_tables':tables_info,
             'pair_bonus_source':provenance.get('pair_bonus_source'),

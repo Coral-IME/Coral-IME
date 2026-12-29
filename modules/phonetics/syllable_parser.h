@@ -213,6 +213,7 @@ private:
 		, const std::string& originalPystring
 		, bool& hasHitMainDict
 		, bool& isInsertOrDeleteCorrection
+        , CorrectionEdit& selected_edit
 		, coral::LanguageVariant mainType
 	);
 	void insert_correction_solution(

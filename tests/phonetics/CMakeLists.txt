@@ -3,3 +3,9 @@ target_include_directories(coral_correction_path_test PRIVATE ${CMAKE_SOURCE_DIR
 coral_target_common(coral_correction_path_test)
 add_test(NAME correction_path_boundaries COMMAND coral_correction_path_test)
 set_tests_properties(correction_path_boundaries PROPERTIES TIMEOUT 10)
+
+add_executable(coral_correction_competition_test correction_competition_test.cpp)
+target_link_libraries(coral_correction_competition_test PRIVATE coral_engine_core)
+coral_target_common(coral_correction_competition_test)
+add_test(NAME correction_competition COMMAND coral_correction_competition_test)
+set_tests_properties(correction_competition PROPERTIES TIMEOUT 10)

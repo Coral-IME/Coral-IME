@@ -304,7 +304,7 @@ bool coral::phonetics::SyllableParser::get_parsed_result(PinyinParseContext& con
 #endif
         }
         if (success && !context.isDoublepinyin)
-            context.languageDecoder.add_phrase_alternative(context.sents, outputSentences);
+            context.languageDecoder.finalize_chinese_candidates(context.sents, outputSentences);
 		if (success)
 			parse_post_middleware(context.sents, outputSentences, context.pinyin, context.mainType);
 	}
@@ -592,11 +592,13 @@ void coral::phonetics::SyllableParser::generate_correction_candidates(std::vecto
 	}
 	bool hasHitMainDict = false, isInsertOrDeleteCorrection = false;
 	std::vector<std::string> originalSequences;
-	auto [sentence, probability] = find_best_sentence_path(correctionResults
+    auto selected_edit = CorrectionEdit::kNone;
+    auto [sentence, probability] = find_best_sentence_path(correctionResults
 		, originalSequences
 		, originalPystring
 		, hasHitMainDict
 		, isInsertOrDeleteCorrection
+        , selected_edit
 		, mainType
 		);
 	if (sentence.empty() || originalSequences.empty())
@@ -608,6 +610,7 @@ void coral::phonetics::SyllableParser::generate_correction_candidates(std::vecto
 	solution.pinyinview.assign(solution.pinyin.begin(), solution.pinyin.end());
 	solution.word_size = static_cast<int>(originalSequences.size());
 	solution.probability = probability;
+    solution.correction = {selected_edit, true};
 	solution.is_corrected = true;
 	solution.transform_flags = solution.transform_flags | MiddlewareType::NoStoreUserLexicon;
 
@@ -684,6 +687,7 @@ std::pair<std::string, coral::phonetics::Score> coral::phonetics::SyllableParser
 	, const std::string& originalPystring
 	, bool& hasHitMainDict
 	, bool& isInsertOrDeleteCorrection
+    , CorrectionEdit& selected_edit
 	, coral::LanguageVariant mainType
 )
 {
@@ -755,6 +759,7 @@ std::pair<std::string, coral::phonetics::Score> coral::phonetics::SyllableParser
 			bool isMixPinyins = false;
 			std::int64_t end = start;
 			int correctType = 0;
+            auto edit = CorrectionEdit::kNone;
 			for(int j = i; j < static_cast<int>(n); ++j) {
 				const std::string_view syllable = correctionResult.result[j];
 				pinyinSeq.emplace_back(syllable);
@@ -810,7 +815,13 @@ std::pair<std::string, coral::phonetics::Score> coral::phonetics::SyllableParser
 				end += static_cast<std::int64_t>(syllable.size());
                 // 不夹取坐标，避免把错误映射伪装成消耗了有效输入的边。
                 if (end < operateIndexRange.back() || end > static_cast<std::int64_t>(originalLen)) break;
-				operateIndexRange.push_back(static_cast<int>(end));
+                // 增量记录当前词弧的实际编辑，最终只合并胜出路径上的证据。
+                if (originalLen >= detail::kMinCorrectionInput && edit != CorrectionEdit::kInvalid) {
+                    const auto left = static_cast<size_t>(operateIndexRange.back());
+                    const auto raw = std::string_view(originalPystring).substr(left, static_cast<size_t>(end) - left);
+                    edit = detail::combine_edits(edit, detail::classify_edit(raw, syllable));
+                }
+                operateIndexRange.push_back(static_cast<int>(end));
 
 				if (!phrases.empty() && end > start)
 				{
@@ -819,7 +830,7 @@ std::pair<std::string, coral::phonetics::Score> coral::phonetics::SyllableParser
 
 					const auto& bestPhrase = phrases[0];
 					edges[static_cast<size_t>(start)].push_back({static_cast<int>(end), std::string(bestPhrase.phrase), bestPhrase.phrase_weight,
-                        std::vector<int>(operateIndexRange.begin(), operateIndexRange.end()), correctType});
+                        std::vector<int>(operateIndexRange.begin(), operateIndexRange.end()), correctType, edit});
 				}
 			}
 			if (operateIndexRange.size() <= 1) break;
@@ -828,7 +839,7 @@ std::pair<std::string, coral::phonetics::Score> coral::phonetics::SyllableParser
 	}
 
     int correction_types = 0;
-    auto result = detail::solve_correction_path(edges, originalPystring, originalSequences, correction_types);
+    auto result = detail::solve_correction_path(edges, originalPystring, originalSequences, correction_types, &selected_edit);
     if (!result.first.empty()) {
         isInsertOrDeleteCorrection = (correction_types & (1 << static_cast<int>(syntax::CorrectionType::INSERTION))) ||
             (correction_types & (1 << static_cast<int>(syntax::CorrectionType::DELETION)));

@@ -19,6 +19,7 @@ coral::phonetics::CandidateResult::CandidateResult(coral::phonetics::CandidateRe
 	index(other.index),
 	is_fixed_candidate(other.is_fixed_candidate),
 	is_corrected(other.is_corrected),
+    correction(std::exchange(other.correction, CorrectionEvidence{})),
     is_correction_supplement(other.is_correction_supplement),
 	is_additional_mixed(other.is_additional_mixed)
 {
@@ -52,6 +53,7 @@ void coral::phonetics::CandidateResult::reset()
 	index = -1;
 	is_fixed_candidate = 0;
 	is_corrected = false;
+    correction = {};
     is_correction_supplement = false;
 	is_additional_mixed = false;
 }
@@ -80,6 +82,7 @@ coral::phonetics::CandidateResult& coral::phonetics::CandidateResult::CandidateR
 		index = other.index;
 		is_fixed_candidate = other.is_fixed_candidate;
 		is_corrected = other.is_corrected;
+        correction = std::exchange(other.correction, CorrectionEvidence{});
         is_correction_supplement = other.is_correction_supplement;
 		is_additional_mixed = other.is_additional_mixed;
 		// 三个容器成员已经被 move 走，标准保证它们处于空状态，

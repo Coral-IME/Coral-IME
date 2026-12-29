@@ -6,7 +6,7 @@ on:
       version:
         description: '四段程序版本；生成含正式词库的未签名测试包'
         type: string
-        default: '1.0.0.21'
+        default: '1.0.0.22'
         required: true
       create_draft:
         description: '成功后创建测试版 Release 草稿'
@@ -28,7 +28,7 @@ on:
       release_description:
         description: '官网及客户端显示的简短更新说明'
         type: string
-        default: '本次完善连续全拼的上下文候选排序：整词命中时结合上屏前文调整同音候选，三音节以上整词命中后补入一条高分同音组句，连续全拼还可复用 GPT2 前文重排同音候选并限制首屏等待。新增全拼上屏前单字、双字局部改选，支持整句预览、逐步撤销和确认后学习。因本次包含 TSF 文本服务改动，安装更新后可能需要重启电脑才能生效。'
+        default: '优化 4 至 12 字全拼组句，加入本地中短句统计重排，并在证据较弱时保留原首选。改善“钱还没还”和“不要滥用手里的权力”等同音候选排序。'
 
 permissions:
   contents: read

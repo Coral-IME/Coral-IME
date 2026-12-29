@@ -103,8 +103,9 @@ public:
             offset >= 0 && offset <= std::numeric_limits<int>::max() - page_size &&
             (mode == kModeQuanpin || mode == kModeDoublepinyin);
 #if CORAL_ENABLE_CHARACTER_MODEL
+        // 从本次查询开始计时，基础解析和等待引擎锁都占用同一份逐段预算。
+        const auto deadline = std::chrono::steady_clock::now() + language_model::CharacterRerankTask::kSegmentBudget;
         std::shared_ptr<language_model::CharacterRerankTask> segment;
-        std::chrono::steady_clock::time_point deadline;
 #endif
         auto baseline = invoke(token, request_id, valid, [&](SessionState& state, SessionResult& result) {
             state.refinement.reset();
@@ -121,8 +122,8 @@ public:
                 next->page_size = page_size; next->mode = mode; next->batch = std::move(batch);
                 if (next->batch.size() == 1 && next->batch.front().segment) {
                     // 逐段候选只发布一次。工作线程立即开始，超时保留基础页，不再安排迟到的换位。
-                    deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(8);
-                    segment = reranker_.submit(std::move(next->batch));
+                    if (std::chrono::steady_clock::now() >= deadline) return;
+                    segment = reranker_.submit(std::move(next->batch), deadline);
                     next->task = segment;
                 } else {
                     result.value = kRefinementPending;
@@ -142,6 +143,10 @@ public:
             }
             auto completed = invoke(token, request_id, true, [&](SessionState& state, SessionResult& result) {
                 if (!state.refinement || state.refinement->task != segment) return;
+                if (std::chrono::steady_clock::now() >= deadline) {
+                    state.refinement.reset();
+                    return;
+                }
                 replay_refinement(state, result);
             });
             if (!completed) return completed;

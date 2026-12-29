@@ -2,6 +2,7 @@
 #define CORAL_INCLUDE_CORAL_LANGUAGE_MODEL_SENTENCE_MODEL_H_INCLUDED
 
 #include "coral/language_model/character_model.h"
+#include <array>
 #include <cstdint>
 #include <mutex>
 
@@ -19,6 +20,7 @@ struct SentencePath {
     std::string text;
     double base = 0;
     std::vector<int> arcs;
+    std::array<double, 5> segmentation{};
     bool operator==(const SentencePath &other) const;
 };
 
@@ -39,7 +41,9 @@ struct SentenceSearch {
 
 class SentenceModel {
   public:
-    explicit SentenceModel(std::filesystem::path file);
+    explicit SentenceModel(std::filesystem::path file, bool short_sentences = false);
+    bool prepare() const;
+    bool rank_short(SentenceSearch& request) const;
     ~SentenceModel();
     SentenceModel(const SentenceModel &) = delete;
     SentenceModel &operator=(const SentenceModel &) = delete;
@@ -50,6 +54,7 @@ class SentenceModel {
   private:
     struct Data;
     std::filesystem::path file_;
+    bool short_sentences_;
     mutable std::once_flag once_;
     mutable std::unique_ptr<Data> data_;
 };

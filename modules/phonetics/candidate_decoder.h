@@ -52,9 +52,10 @@ public:
     [[nodiscard]] bool has_normal_dictionary_path() const noexcept { return normal_dictionary_path_; }
 	static bool comp(const coral::phonetics::CandidateResult& lhs, const coral::phonetics::CandidateResult& rhs);
 
-    void add_phrase_alternative(vector<CandidateResult>& items, ParseTextSet& seen);
+    void finalize_chinese_candidates(vector<CandidateResult>& items, ParseTextSet& seen);
 
 private:
+    void add_phrase_alternative(vector<CandidateResult>& items, ParseTextSet& seen);
     void prepare_search(double terminal_shift);
 	struct SearchNode
 	{
@@ -106,6 +107,7 @@ private:
         const vector<coral::phonetics::CandidateResult>& paths) const;
     void apply_sentence(const coral::language_model::SentencePath& winner,
         vector<coral::phonetics::CandidateResult>& paths) const;
+    bool rerank_short_sentence(vector<coral::phonetics::CandidateResult>& paths) const;
     void rerank_character_paths(vector<coral::phonetics::CandidateResult>& paths);
 #endif
 	// Solution 的 sentence/pinyin/pinyinview 三个容器每轮解析都要重新 malloc，

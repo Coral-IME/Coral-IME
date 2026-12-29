@@ -72,6 +72,7 @@ public:
     }
     std::shared_ptr<const coral::language_model::CharacterModel> shared_character_model() const { return character_model_; }
     std::shared_ptr<const coral::language_model::SentenceModel> sentence_model() const { return sentence_model_; }
+    const coral::language_model::SentenceModel* short_sentence_model() const { return short_sentence_model_.get(); }
     double character_weight() const { return character_weight_; }
     const coral::language_model::CandidateRanker* candidate_ranker() const {
         return candidate_ranker_.valid() ? &candidate_ranker_ : nullptr;
@@ -100,6 +101,7 @@ private:
 #if CORAL_ENABLE_CHARACTER_MODEL
     std::shared_ptr<const coral::language_model::CharacterModel> character_model_;
     std::shared_ptr<const coral::language_model::SentenceModel> sentence_model_;
+    std::unique_ptr<coral::language_model::SentenceModel> short_sentence_model_;
     double character_weight_ = 0;
     coral::language_model::CandidateRanker candidate_ranker_;
 #endif

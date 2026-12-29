@@ -25,6 +25,8 @@ struct RankingPathStats {
     double covered_words = 0;
     bool corrected = false;
     bool pair_available = false;
+    double dictionary_score = 0;
+    double long_words = 0;
 };
 
 struct CandidateRankingInput {

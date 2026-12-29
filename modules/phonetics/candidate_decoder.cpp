@@ -456,6 +456,11 @@ bool coral::phonetics::CandidateDecoder::build_path_solution(double base_score, 
     const auto* pair_model = ranking_features_enabled_ ? language_model_->pair_bonus_model() : nullptr;
     uint32_t previous_pair = pair_model ? language_model_->pair_bonus_state(condition_id_) : 0;
     if (pair_model && !previous_pair) previous_pair = pair_model->word_state("<s>");
+#if CORAL_ENABLE_CHARACTER_MODEL
+    const bool short_stats = language_model_->short_sentence_model() != nullptr;
+#else
+    constexpr bool short_stats = false;
+#endif
     solution.ranking_path = {};
     solution.ranking_path.pair_available = pair_model != nullptr;
 	{
@@ -474,9 +479,13 @@ bool coral::phonetics::CandidateDecoder::build_path_solution(double base_score, 
 		const coral::phonetics::CandidateEdgePayload& data = arcs[static_cast<size_t>(arcIndex)].data;
 		solution.sentence += data.phrase;
         solution.is_corrected = solution.is_corrected || data.is_corrected || data.pinyin_sequence().is_edit_corrected_;
-        if (ranking_features_enabled_) {
+        if (ranking_features_enabled_ || short_stats) {
             auto& stats = solution.ranking_path;
             const auto characters = std::count_if(data.phrase.begin(), data.phrase.end(), [](unsigned char c) { return (c & 0xc0) != 0x80; });
+            if (short_stats) {
+                stats.dictionary_score += data.weight;
+                stats.long_words += characters >= 3;
+            }
             ++stats.words;
             stats.single_words += characters == 1;
             stats.longest_word = std::max(stats.longest_word, double(characters));
@@ -506,6 +515,27 @@ bool coral::phonetics::CandidateDecoder::build_path_solution(double base_score, 
 	solution.set_probability_with_weight(
 		static_cast<coral::phonetics::Score>(1.0f / (1.0f + static_cast<coral::phonetics::Score>(pinyinCharLength))));
     solution.is_correction_supplement = normal_dictionary_path_ && solution.is_corrected;
+    if (solution.is_correction_supplement && !full_dictionary_hit_ && static_cast<size_t>(pinyinCharLength) >= detail::kMinCorrectionInput) {
+        // 词格的展示音节是用户原键，查询音节才是纠错后的读音。按路径逐一对齐。
+        auto edit = CorrectionEdit::kNone;
+        size_t at = 0;
+        for (const int index : pathArcs) {
+            const auto& data = arcs[index].data;
+            const auto& sequence = data.pinyin_sequence();
+            if (!data.dictionary_match || data.phrase_id == kInvalidPhraseId ||
+                sequence.is_fuzzy_match_ || sequence.is_match_english_vocab_ ||
+                !sequence.sub_sequences_.empty() || sequence.sequences_.size() > solution.pinyin.size() - at) {
+                edit = CorrectionEdit::kInvalid;
+                break;
+            }
+            for (const auto part : sequence.sequences_) {
+                edit = detail::combine_edits(edit, detail::classify_edit(solution.pinyin[at++], part));
+                if (edit == CorrectionEdit::kInvalid) break;
+            }
+            if (edit == CorrectionEdit::kInvalid) break;
+        }
+        if (at == solution.pinyin.size()) solution.correction.edit = edit;
+    }
 	return !solution.sentence.empty();
 }
 
@@ -907,28 +937,29 @@ void coral::phonetics::CandidateDecoder::apply_sentence(const coral::language_mo
 
 namespace {
 // 两条路径使用同一资格检查。短半句在合并续接后统一打分，更长的组句保留原后台排序。
-std::vector<size_t> segment_positions(std::string_view input,
+std::vector<size_t> segment_positions(std::string_view input, std::string_view context,
     const std::vector<coral::phonetics::CandidateResult>& items)
 {
-    constexpr size_t kSegmentLimit = 8;
-    constexpr size_t kMaxSegmentCharacters = 7;
+    using coral::language_model::CharacterModel;
     if (input.size() < 2 || items.size() < 2) return {};
     const auto& readings = items.front().pinyin;
-    if (readings.empty() || readings.size() > kMaxSegmentCharacters) return {};
+    if (readings.empty() || readings.size() > CharacterModel::kMaxSegmentCharacters) return {};
     size_t at = 0;
     for (const auto& reading : readings) {
-        if (reading.empty() || coral::phonetics::syntax::is_jian_pin(reading) ||
-            input.substr(at, reading.size()) != reading) return {};
+        if (!coral::phonetics::syntax::is_valid_full_pinyin(reading) ||
+            coral::phonetics::syntax::is_jian_pin(reading) || input.substr(at, reading.size()) != reading) return {};
         at += reading.size();
     }
     if (at != input.size()) return {};
 
     std::vector<std::string_view> cells;
+    // 两处共用前文门槛，避免普通组句让出评分后，逐段评分又因标点跳过。
+    if (!han_cells(context, cells)) return {};
     std::vector<size_t> positions;
-    for (size_t i = 0; i < items.size() && i < kSegmentLimit; ++i) {
+    for (size_t i = 0; i < items.size() && i < CharacterModel::kMaxSegmentCandidates; ++i) {
         const auto& item = items[i];
-        if (item.is_corrected || item.is_correction_supplement || item.pinyin != readings ||
-            !han_cells(item.sentence, cells) || cells.size() != readings.size()) continue;
+        if (item.is_corrected || item.is_correction_supplement || item.is_fixed_candidate || item.index >= 0 ||
+            item.pinyin != readings || !han_cells(item.sentence, cells) || cells.size() != readings.size()) continue;
         positions.push_back(i);
     }
     if (positions.size() < 2 || positions.front() != 0) return {};
@@ -941,35 +972,59 @@ void coral::phonetics::CandidateDecoder::rerank_segment(
 {
     if (!allow_segment_ || !smart_candidates_ || character_paths_requested_ || character_context_.empty() ||
         !language_model_ || !language_model_->character_model() || language_model_->character_weight() <= 0) return;
-    const auto positions = segment_positions(input, items);
+    const auto positions = segment_positions(input, character_context_, items);
     if (positions.empty()) return;
+    // 合格项完整覆盖同一串按键，统一还原到对数分尺度，再与语义分比较。
     std::vector<std::string_view> texts;
-    for (size_t i : positions) texts.push_back(items[i].sentence);
-    std::vector<size_t> order(positions.size());
-    std::iota(order.begin(), order.end(), size_t{0});
-    std::vector<double> scores;
-    if (!coral::language_model::CharacterRerankScope::score(language_model_->shared_character_model(),
-            character_context_, texts, scores, {}, true) ||
-        scores.size() != positions.size() || !std::isfinite(scores.front())) return;
-
-    // 相对首选的对数分优势先扣去一个单位。默认字符权重 0.5 对应逐段斜率 1.5。
-    const double scale = 3.0 * language_model_->character_weight() / (1.0 + input.size());
-    std::vector<double> values;
-    bool boosted = false;
-    for (size_t i : order) {
-        const double advantage = std::isfinite(scores[i]) ?
-            std::clamp(scores[i] - scores.front() - 1.0, 0.0, 15.0) : 0.0;
-        boosted |= advantage > 0;
-        values.push_back(items[positions[i]].ordering_score() + scale * advantage);
+    std::vector<double> base;
+    for (size_t i : positions) {
+        texts.push_back(items[i].sentence);
+        base.push_back(items[i].ordering_score() * (1.0 + input.size()));
     }
-    if (!boosted) return;
+    const auto order = coral::language_model::CharacterRerankScope::segment_order(
+        language_model_->shared_character_model(), character_context_, texts, base, language_model_->character_weight());
+    if (order.empty()) return;
     // 只置换合格槽位，保留候选的词频、读音和学习元数据。
-    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return values[a] > values[b]; });
-    if (std::is_sorted(order.begin(), order.end())) return;
     vector<CandidateResult> sorted;
     sorted.reserve(order.size());
     for (size_t i : order) sorted.push_back(std::move(items[positions[i]]));
     for (size_t i = 0; i < positions.size(); ++i) items[positions[i]] = std::move(sorted[i]);
+}
+
+bool coral::phonetics::CandidateDecoder::rerank_short_sentence(vector<CandidateResult>& paths) const
+{
+    const auto* model = language_model_->short_sentence_model();
+    if (!model || !character_context_.empty() || condition_id_ != kInvalidPhraseId ||
+        paths.size() < 2 || paths.front().is_corrected)
+        return false;
+
+    const auto input = lattice_->input_pinyin();
+    const auto& readings = paths.front().pinyin;
+    if (readings.size() < 4 || readings.size() > 12 || input.empty() || input.size() > 50 ||
+        !std::all_of(input.begin(), input.end(), [](char c) { return c >= 'a' && c <= 'z'; }) ||
+        !std::all_of(readings.begin(), readings.end(), [](const auto& reading) {
+            return syntax::is_valid_full_pinyin(reading) && !syntax::is_jian_pin(reading);
+        }))
+        return false;
+
+    coral::language_model::SentenceSearch request;
+    for (const auto& path : paths) {
+        if (path.is_corrected || path.is_correction_supplement || path.pinyin != readings ||
+            !align_han_cells(path.sentence, path.pinyin, input, 0, static_cast<int>(input.size())))
+            continue;
+        const auto& stats = path.ranking_path;
+        request.paths.push_back({path.sentence, double(path.probability) * (input.size() + 1.0), {},
+            {stats.words, stats.single_words, stats.longest_word,
+             std::trunc(stats.dictionary_score * 1000.0) / 1000.0, stats.long_words}});
+        if (request.paths.size() == 10)
+            break;
+    }
+    if (request.paths.size() < 2 || request.paths.front().text != paths.front().sentence ||
+        !model->rank_short(request))
+        return false;
+
+    apply_sentence(request.winner, paths);
+    return true;
 }
 
 void coral::phonetics::CandidateDecoder::rerank_character_paths(
@@ -987,7 +1042,7 @@ void coral::phonetics::CandidateDecoder::rerank_character_paths(
     if (!eligible(paths.front().sentence)) return;
     const auto* model = language_model_->character_model();
     if (model && language_model_->character_weight() > 0 && allow_segment_ && !character_context_.empty() &&
-        !segment_positions(lattice_->input_pinyin(), paths).empty()) return;
+        !segment_positions(lattice_->input_pinyin(), character_context_, paths).empty()) return;
 #if defined(_WIN32)
     const auto* trace_path = _wgetenv(L"CORAL_CHARACTER_TRACE");
     const auto* ranking_trace_path = _wgetenv(L"CORAL_RANKING_TRACE");
@@ -1089,12 +1144,23 @@ void coral::phonetics::CandidateDecoder::rerank_character_paths(
 
 #endif
 
+void coral::phonetics::CandidateDecoder::finalize_chinese_candidates(
+    vector<CandidateResult>& items, ParseTextSet& seen)
+{
+    if (!lattice_ || !language_model_ || items.empty()) return;
+    if (full_dictionary_hit_) {
+        add_phrase_alternative(items, seen);
+    } else if (normal_dictionary_path_) {
+        detail::promote_correction(lattice_->input_pinyin(), items);
+    }
+}
+
 void coral::phonetics::CandidateDecoder::add_phrase_alternative(
     vector<CandidateResult>& items, ParseTextSet& seen)
 {
     constexpr size_t kFullCandidateLimit = 5;
     constexpr int kSearchLimit = 8;
-    if (!full_dictionary_hit_ || items.empty() || !language_model_->pair_bonus_model()) return;
+    if (!language_model_->pair_bonus_model()) return;
     const auto& leader = items.front();
     const auto input = lattice_->input_pinyin();
     const int length = static_cast<int>(input.size());
@@ -1181,7 +1247,8 @@ bool coral::phonetics::CandidateDecoder::get_parsed_res(
             rankSolutions(pathSolutions);
         }
 #if CORAL_ENABLE_CHARACTER_MODEL
-        rerank_character_paths(pathSolutions);
+        if (!rerank_short_sentence(pathSolutions))
+            rerank_character_paths(pathSolutions);
 #endif
         vector<coral::phonetics::CandidateResult> mixedSolutions;
         coral::phonetics::Score mixedCost = kMaxWeight;
@@ -1400,8 +1467,17 @@ bool coral::phonetics::CandidateDecoder::get_parsed_res(
 				dedup.commit(probe, static_cast<int32_t>(sents.size()) - 1);
 				appendedBestComposed = true;
 			}
-			else if (comp(solution, sents[probe.existing]))
-				sents[probe.existing] = std::move(solution);
+            else {
+                auto& existing = sents[probe.existing];
+                if (comp(solution, existing)) {
+                    existing = std::move(solution);
+                } else if (solution.is_correction_supplement && existing.is_correction_supplement &&
+                    solution.probability == existing.probability && solution.pinyin == existing.pinyin &&
+                    existing.correction.edit == CorrectionEdit::kNone) {
+                    // 同一纠错词既能直出也能从词格到达。平分去重保留直出项时，带上已核实的路径证据。
+                    existing.correction = solution.correction;
+                }
+            }
 		}
 	}
 

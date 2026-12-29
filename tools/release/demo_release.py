@@ -38,7 +38,7 @@ def verify_win7_package(directory, modern, runtime_dir):
             or not win7.get('runtime_manifest_sha256')
             or staged['runtime_manifest_sha256'] != win7['runtime_manifest_sha256']):
         raise ValueError('运行资源与安装包清单不匹配')
-    for key in ('runtime', 'character_model', 'sentence_model', 'candidate_ranker',
+    for key in ('runtime', 'character_model', 'sentence_model', 'short_sentence_model', 'candidate_ranker',
                 'ranking_profile', 'pair_bonus_source'):
         if modern.get(key) != staged.get(key):
             raise ValueError(f'两套安装内容的 {key} 不一致')
@@ -110,6 +110,8 @@ def bundle(package_dir, output_dir, version, source_sha, repository, run_url,
             expected = {k: v for k, v in lock['candidate_ranker'].items() if k != 'path'}
             if manifest.get('candidate_ranker') != expected or manifest.get('ranking_profile') != lock['ranking_profile']:
                 raise ValueError('Package ranking models differ from the locked release models')
+        if lock.get('short_sentence_model') != manifest.get('short_sentence_model'):
+            raise ValueError('Installer short sentence statistics differ from official data lock')
         if lock.get('sentence_model') and manifest.get('sentence_model') != lock['sentence_model']:
             raise ValueError('Package sentence model differs from the locked release model')
         runtime = manifest.get('runtime', {})
@@ -126,6 +128,8 @@ def bundle(package_dir, output_dir, version, source_sha, repository, run_url,
             expected_tests.add('character_model_test')
             if summary.get('character_model') != lock['character_model']:
                 raise ValueError('Formal-data character model differs from its lock')
+        if lock.get('short_sentence_model'):
+            expected_tests.update(('short_sentence_default_test', 'short_sentence_statistical_test'))
         tests = summary.get('tests', [])
         if lock.get('candidate_ranker'):
             expected_tests.add('candidate_ranker_test')

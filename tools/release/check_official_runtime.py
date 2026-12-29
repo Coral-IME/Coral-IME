@@ -1,10 +1,12 @@
 """以独立用户目录验证正式资源，只输出可公开的测试状态。"""
 
 import argparse
+import csv
 import json
 import math
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import uuid
 
@@ -87,6 +89,41 @@ def main():
             passed = False
         results.append({'name': 'candidate_ranker_test', 'exit_code': result.returncode, 'passed': passed})
         print('candidate_ranker_test: ' + ('PASS' if passed else 'FAIL'), flush=True)
+    from official_data import SHORT_SENTENCE_NAME
+    if (runtime / 'data/generallexicon' / SHORT_SENTENCE_NAME).is_file():
+        # 复用正式运行资源，并为两个配置分别创建独立用户。
+        cases = {
+            'buyaolanyongshoulidequanli': '不要滥用手里的权力',
+            'qianhaimeihuan': '钱还没还',
+            'qianhaimeihuawan': '钱还没花完',
+            'yifuhaimeihuan': '衣服还没换',
+            'weihuzijidequanli': '维护自己的权利',
+        }
+        inputs = output / 'short-sentences.csv'
+        with inputs.open('w', encoding='utf-8', newline='') as stream:
+            csv.writer(stream).writerows(cases.items())
+        preset = runtime / 'config/coralpinyinConfig.ini'
+        settings = preset.read_text(encoding='utf-8-sig')
+        if 'smartCandidates = true' not in settings:
+            raise ValueError('Expected smart candidates enabled in the official configuration')
+        quiet = output / 'short-sentences-statistical'
+        (quiet / 'config').mkdir(parents=True)
+        (quiet / 'config/coralpinyinConfig.ini').write_text(
+            settings.replace('smartCandidates = true', 'smartCandidates = false'), encoding='utf-8')
+        shutil.copytree(runtime / 'data', quiet / 'data')
+        for mode, directory in (('default', runtime), ('statistical', quiet)):
+            detail = output / ('short-sentences-' + mode + '.csv')
+            command = [str(binaries / 'coral_parse_bench.exe'), str(directory), str(inputs), '--out', str(detail)]
+            with (output / ('short-sentences-' + mode + '.log')).open('wb') as stream:
+                run = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT, timeout=120)
+            actual = {}
+            if detail.is_file():
+                with detail.open(encoding='utf-8-sig', newline='') as stream:
+                    actual = {row['pinyin']: row['candidate1'] for row in csv.DictReader(stream) if row['ok'] == '1'}
+            passed = run.returncode == 0 and actual == cases
+            results.append({'name': 'short_sentence_' + mode + '_test',
+                            'exit_code': run.returncode, 'passed': passed})
+            print('short_sentence_' + mode + '_test: ' + ('PASS' if passed else 'FAIL'), flush=True)
     summary = {'format_version': 1, 'passed': all(item['passed'] for item in results),
                'runtime_manifest_sha256': digest(runtime / 'runtime-manifest.json'), 'tests': results}
     if args.require_character_model:

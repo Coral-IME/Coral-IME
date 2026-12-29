@@ -53,6 +53,9 @@ def verified_release(directory, version):
     sentence = info.get('data', {}).get('sentence_model') if isinstance(info.get('data'), dict) else None
     if sentence and manifest.get('sentence_model') != sentence:
         raise ValueError('Sentence model differs from the locked release models')
+    short_sentence = info.get('data', {}).get('short_sentence_model')
+    if short_sentence != manifest.get('short_sentence_model'):
+        raise ValueError('Short sentence statistics differ from the locked release model')
     actual = digest(installer)
     if actual != info['installer'].get('sha256') or actual != manifest.get('installer_sha256'):
         raise ValueError('Installer checksum does not match its build records')

@@ -95,6 +95,34 @@ def fixture():
     return bytes(header) + payload
 
 
+def topic_fixture():
+    # 只有最终归一化和共享嵌入生效。候选共用首字，正向分完全相同；
+    # “数、学”在句首先验低，但放在“公式”后比“公示”后更可能出现。
+    vocabulary = [0x110000, 0x110001] + list(map(ord, '数学先核对一下公式示'))
+    d, f, v, p = 2, 4, len(vocabulary), 48
+    embedding = [0.] * (v*d)
+    for scalar, value in [(0x110000, 1.), (ord('数'), -3.), (ord('学'), -3.),
+                          (ord('式'), -1.), (ord('示'), 1.)]:
+        offset = vocabulary.index(scalar)*d
+        embedding[offset:offset+d] = [value, -value]
+    weights = embedding + [0.]*(p*d) + [1.]*d + [0.]*d + [0.]*(4*d*d+2*d*f+9*d+f)
+    payload = struct.pack(f'<{v}I', *vocabulary) + struct.pack(f'<{len(weights)}f', *weights)
+    header = bytearray(128)
+    struct.pack_into('<8sIIQ8IfI', header, 0, b'CCHLM001', 1, 128, 128+len(payload),
+                     1, d, 1, f, v, p, 0, 1, 1e-5, 0)
+    header[64:96] = hashlib.sha256(payload).digest()
+    return bytes(header) + payload
+
+
+def check_segment(executable):
+    with tempfile.TemporaryDirectory() as folder:
+        model, packed = Path(folder)/'topic.coral', Path(folder)/'topic-int8.coral'
+        model.write_bytes(topic_fixture())
+        quantize_model(model, packed)
+        for path in (model, packed):
+            subprocess.run([executable, str(path)], check=True)
+
+
 def main():
     probe = sys.argv[1]
     with tempfile.TemporaryDirectory() as directory:
@@ -160,4 +188,7 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    if len(sys.argv) == 3 and sys.argv[1] == '--segment':
+        check_segment(sys.argv[2])
+    else:
+        main()
