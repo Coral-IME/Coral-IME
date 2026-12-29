@@ -850,6 +850,11 @@ Function CopyDataFiles
 !else
   Delete "$OUTDIR\sentence_model.coral"
 !endif
+!ifdef CORAL_PACKAGE_SHORT_SENTENCE_MODEL
+  File "${PACKAGE_DIR}\data\generallexicon\short_sentence_model.coral"
+!else
+  Delete "$OUTDIR\short_sentence_model.coral"
+!endif
 !ifdef CORAL_PACKAGE_CANDIDATE_RANKER
   ; 同目录配套排序器由引擎自动加载；安装无排序器的包时清除旧文件。
   File "${PACKAGE_DIR}\data\generallexicon\candidate_ranker.coral"

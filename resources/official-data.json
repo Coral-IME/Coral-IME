@@ -67,8 +67,12 @@
     "neural_paths": 4
   },
   "repository": "Coral-IME/Coral-IME-data",
-  "revision": "99bf3373ad3c6bc1f38ef00841f9a462e7170cac",
+  "revision": "4f6fa1d3fd07c8f154717485a7a00d31612d130a",
   "archive": "official-inputs.zip",
   "archive_sha256": "89795ff8c023c257fec2b102325c76c254ffdb1985bd396315625747258fbf82",
-  "manifest_sha256": "9fe5d535cd753cc05994c793a0ba89fbe69585b99cf6016990c6f6f17f5d5654"
+  "manifest_sha256": "9fe5d535cd753cc05994c793a0ba89fbe69585b99cf6016990c6f6f17f5d5654",
+  "short_sentence_model": {
+    "size": 29902980,
+    "sha256": "76431d1e61f2954127ed5ab0ee0a6bb01fafaa63f2c4848018bd5d76131d34db"
+  }
 }

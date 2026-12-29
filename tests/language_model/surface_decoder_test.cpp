@@ -195,7 +195,9 @@ static bool check_sentence_search(const std::filesystem::path& directory,
     request.pinyin = "zaizaizaizai";
     request.end = 2;
     request.graph = {{7, 0, 1, 0, -1, "再在"}, {9, 1, 2, 0, -1, "在在"}};
-    request.paths = {{"在在在在", -500, {}}};
+    request.paths.emplace_back();
+    request.paths.back().text = "在在在在";
+    request.paths.back().base = -500;
     {
         request.model = std::make_shared<SentenceModel>(file);
         if (!request.model->rerank(request, *neural, {}) || request.winner.text != "再在在在" ||

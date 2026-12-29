@@ -103,6 +103,18 @@ void coral::phonetics::ContextScorer::configure_character_model(const std::files
     character_model_.reset();
     character_weight_ = 0;
     candidate_ranker_ = {};
+    short_sentence_model_.reset();
+    const auto short_file = default_path.parent_path() / "short_sentence_model.coral";
+    std::error_code short_error;
+    if (pair_bonus_model() && std::filesystem::is_regular_file(short_file, short_error)) {
+        auto model = std::make_unique<coral::language_model::SentenceModel>(short_file, true);
+        if (model->prepare()) {
+            short_sentence_model_ = std::move(model);
+            LOG_INFO("Short sentence statistics loaded");
+        } else {
+            LOG_ERROR("Short sentence statistics rejected");
+        }
+    }
     if (!enabled) return;
 #if defined(_WIN32)
     const wchar_t* path = _wgetenv(L"CORAL_CHARACTER_MODEL");

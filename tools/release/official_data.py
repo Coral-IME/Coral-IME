@@ -24,6 +24,7 @@ CHARACTER_MODEL = 'models/character_model.coral'
 CANDIDATE_RANKER = 'models/candidate_ranker.coral'
 RANKING_PROFILE = 'models/ranking-profile.json'
 SENTENCE_MODEL = 'models/sentence_model.coral'
+SHORT_SENTENCE_NAME = 'short_sentence_model.coral'
 REQUIRED = ({'source/' + name for name in SOURCE_FILES}
             | {'models/' + name for name in MODEL_FILES}
             | {'source/opencc/' + name for name in ('s2t.json', 'symbol_word.coral', 'emoji_word.coral')})
@@ -197,6 +198,23 @@ def validate_sentence_context(record, tables, character, ranker):
         raise ValueError('Sentence model size total differs from selected resources')
 
 
+def validate_short_sentence_record(record):
+    if (not isinstance(record, dict) or set(record) != {'size', 'sha256'}
+            or type(record['size']) is not int or not 524608 <= record['size'] <= 30000000
+            or not re.fullmatch(r'[0-9a-f]{64}', record['sha256'])):
+        raise ValueError('Invalid short sentence statistics record')
+
+
+def validate_short_sentence_file(path, record):
+    validate_short_sentence_record(record)
+    if path.stat().st_size != record['size'] or digest(path) != record['sha256']:
+        raise ValueError('Short sentence statistics differ from their lock')
+    with path.open('rb') as stream:
+        magic, size = struct.unpack('<II', stream.read(8))
+    if magic != 0x534c4d43 or size != record['size']:
+        raise ValueError('Invalid short sentence statistics header')
+
+
 def validate_sentence_file(path, record):
     if path.stat().st_size != record['size']:
         raise ValueError('Sentence model size differs from its record')
@@ -236,6 +254,10 @@ def load_lock(path):
             raise ValueError('Sentence model requires locked character, ranking and table resources')
         validate_sentence_context(lock['sentence_model'], lock['precompiled_tables'],
                                   lock['character_model'], lock['candidate_ranker'])
+    if 'short_sentence_model' in lock:
+        if not optimized:
+            raise ValueError('Short sentence statistics require independent pair tables')
+        validate_short_sentence_record(lock['short_sentence_model'])
     return lock
 
 
@@ -348,6 +370,11 @@ def unpack(repository_dir, lock_path, output_dir):
         raise ValueError('Sentence model differs from its lock')
     if lock.get('sentence_model'):
         validate_sentence_file(output_dir / SENTENCE_MODEL, lock['sentence_model'])
+    short_sentence = lock.get('short_sentence_model')
+    if short_sentence:
+        source = repository_dir / SHORT_SENTENCE_NAME
+        validate_short_sentence_file(source, short_sentence)
+        shutil.copyfile(source, output_dir / SHORT_SENTENCE_NAME)
     if lock['model_mode'] == PAIR_MODE:
         shutil.copyfile(manifest_path, output_dir / 'inputs-manifest.json')
     print('Official input checksums verified: ' + str(len(files)) + ' files, ' + lock['data_version'])
@@ -411,6 +438,13 @@ def stage_optimized(input_dir, lock_path, output_dir, config_dir, engine_version
         if digest(target) != sentence['sha256']:
             raise ValueError('Sentence model changed during staging')
     general = output_dir / 'data/generallexicon'
+    short_sentence = lock.get('short_sentence_model')
+    if short_sentence:
+        source = input_dir / SHORT_SENTENCE_NAME
+        target = general / SHORT_SENTENCE_NAME
+        validate_short_sentence_file(source, short_sentence)
+        shutil.copyfile(source, target)
+        validate_short_sentence_file(target, short_sentence)
     subprocess.run([str(Path(native_probe).resolve()), str(general / 'languagemodel.coral'),
                     str(general / 'mainlexicon.coral')], input=b'', check=True)
     write_runtime(output_dir, version)
@@ -428,6 +462,8 @@ def stage_optimized(input_dir, lock_path, output_dir, config_dir, engine_version
         record['ranking_profile'] = ranking['ranking_profile']
     if sentence:
         record['sentence_model'] = sentence
+    if short_sentence:
+        record['short_sentence_model'] = short_sentence
     (output_dir / 'build-record.json').write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
     runtime_manifest = {'format_version': 2, 'data_version': lock['data_version'], 'engine_version': engine_version,
                         'excluded_files': ['runtime-manifest.json'],

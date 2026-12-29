@@ -456,6 +456,11 @@ bool coral::phonetics::CandidateDecoder::build_path_solution(double base_score, 
     const auto* pair_model = ranking_features_enabled_ ? language_model_->pair_bonus_model() : nullptr;
     uint32_t previous_pair = pair_model ? language_model_->pair_bonus_state(condition_id_) : 0;
     if (pair_model && !previous_pair) previous_pair = pair_model->word_state("<s>");
+#if CORAL_ENABLE_CHARACTER_MODEL
+    const bool short_stats = language_model_->short_sentence_model() != nullptr;
+#else
+    constexpr bool short_stats = false;
+#endif
     solution.ranking_path = {};
     solution.ranking_path.pair_available = pair_model != nullptr;
 	{
@@ -474,9 +479,13 @@ bool coral::phonetics::CandidateDecoder::build_path_solution(double base_score, 
 		const coral::phonetics::CandidateEdgePayload& data = arcs[static_cast<size_t>(arcIndex)].data;
 		solution.sentence += data.phrase;
         solution.is_corrected = solution.is_corrected || data.is_corrected || data.pinyin_sequence().is_edit_corrected_;
-        if (ranking_features_enabled_) {
+        if (ranking_features_enabled_ || short_stats) {
             auto& stats = solution.ranking_path;
             const auto characters = std::count_if(data.phrase.begin(), data.phrase.end(), [](unsigned char c) { return (c & 0xc0) != 0x80; });
+            if (short_stats) {
+                stats.dictionary_score += data.weight;
+                stats.long_words += characters >= 3;
+            }
             ++stats.words;
             stats.single_words += characters == 1;
             stats.longest_word = std::max(stats.longest_word, double(characters));
@@ -982,6 +991,42 @@ void coral::phonetics::CandidateDecoder::rerank_segment(
     for (size_t i = 0; i < positions.size(); ++i) items[positions[i]] = std::move(sorted[i]);
 }
 
+bool coral::phonetics::CandidateDecoder::rerank_short_sentence(vector<CandidateResult>& paths) const
+{
+    const auto* model = language_model_->short_sentence_model();
+    if (!model || !character_context_.empty() || condition_id_ != kInvalidPhraseId ||
+        paths.size() < 2 || paths.front().is_corrected)
+        return false;
+
+    const auto input = lattice_->input_pinyin();
+    const auto& readings = paths.front().pinyin;
+    if (readings.size() < 4 || readings.size() > 12 || input.empty() || input.size() > 50 ||
+        !std::all_of(input.begin(), input.end(), [](char c) { return c >= 'a' && c <= 'z'; }) ||
+        !std::all_of(readings.begin(), readings.end(), [](const auto& reading) {
+            return syntax::is_valid_full_pinyin(reading) && !syntax::is_jian_pin(reading);
+        }))
+        return false;
+
+    coral::language_model::SentenceSearch request;
+    for (const auto& path : paths) {
+        if (path.is_corrected || path.is_correction_supplement || path.pinyin != readings ||
+            !align_han_cells(path.sentence, path.pinyin, input, 0, static_cast<int>(input.size())))
+            continue;
+        const auto& stats = path.ranking_path;
+        request.paths.push_back({path.sentence, double(path.probability) * (input.size() + 1.0), {},
+            {stats.words, stats.single_words, stats.longest_word,
+             std::trunc(stats.dictionary_score * 1000.0) / 1000.0, stats.long_words}});
+        if (request.paths.size() == 10)
+            break;
+    }
+    if (request.paths.size() < 2 || request.paths.front().text != paths.front().sentence ||
+        !model->rank_short(request))
+        return false;
+
+    apply_sentence(request.winner, paths);
+    return true;
+}
+
 void coral::phonetics::CandidateDecoder::rerank_character_paths(
     vector<coral::phonetics::CandidateResult>& paths)
 {
@@ -1202,7 +1247,8 @@ bool coral::phonetics::CandidateDecoder::get_parsed_res(
             rankSolutions(pathSolutions);
         }
 #if CORAL_ENABLE_CHARACTER_MODEL
-        rerank_character_paths(pathSolutions);
+        if (!rerank_short_sentence(pathSolutions))
+            rerank_character_paths(pathSolutions);
 #endif
         vector<coral::phonetics::CandidateResult> mixedSolutions;
         coral::phonetics::Score mixedCost = kMaxWeight;
