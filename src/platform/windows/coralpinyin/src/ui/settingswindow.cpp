@@ -2323,7 +2323,11 @@ void SettingsWindow::showInstance()
 		bringToTopAndActivate();
 		return;
 	}
+#ifdef CORAL_WIN7_COMPAT
+    g_dpi = DpiScale(coral::win32::win7::system_dpi());
+#else
 	g_dpi = DpiScale(GetDpiForSystem());
+#endif
 	CreateWindowExW(WS_EX_APPWINDOW, kWindowClass, L"",
 		WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
 		CW_USEDEFAULT, CW_USEDEFAULT, g_dpi.pixels(WINDOW_W), g_dpi.pixels(WINDOW_H),
@@ -2434,7 +2438,11 @@ LRESULT CALLBACK SettingsWindow::wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
 		return 0;
 	case WM_CREATE:
 		s_hwnd = hwnd;
+#ifdef CORAL_WIN7_COMPAT
+        g_dpi = DpiScale(coral::win32::win7::system_dpi());
+#else
 		g_dpi = DpiScale(GetDpiForWindow(hwnd));
+#endif
 		// 在构建页面前先确定尺寸：打开时所在的显示器可能与
 		// GetDpiForSystem 使用的主显示器 DPI 不同。
 		position_window(hwnd, nullptr, 0, 0, WINDOW_W, WINDOW_H,
@@ -2466,7 +2474,11 @@ LRESULT CALLBACK SettingsWindow::wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 KillTimer(hwnd, kDefaultInputTimer);
                 if (result == coral::settings_app::DefaultInputSettings::State::failed)
                     MessageBoxW(hwnd,
+#ifdef CORAL_WIN7_COMPAT
+                        L"未能自动进入控制面板。请打开“区域和语言”→“键盘和语言”→“更改键盘”。",
+#else
                         L"未能自动进入高级键盘设置。请在已打开的“输入”页点击“高级键盘设置”，再选择“替代默认输入法”。",
+#endif
                         L"设置默认输入法", MB_OK | MB_ICONINFORMATION);
             }
             return 0;
@@ -2905,7 +2917,11 @@ void SettingsWindow::createRoutinePage()
 	b.row(L"字母后输入英文符号");
 	b.toggle(ID_L_LETTERSYMBOL);
     b.section(L"系统默认输入法");
+#ifdef CORAL_WIN7_COMPAT
+    b.row(L"默认输入法", L"在“区域和语言”中选择“键盘和语言”→“更改键盘”");
+#else
     b.row(L"默认输入法", L"打开“高级键盘设置”，在“替代默认输入法”中选择");
+#endif
     b.button(ID_R_DEFAULT_INPUT, L"设置默认输入法");
 	b.finish();
 }
@@ -3112,10 +3128,17 @@ void SettingsWindow::createAboutPage()
 	RECT bounds; logical_client_rect(s_pages[index], &bounds);
 	PageBuilder b(s_pages[index], g_layouts[index], bounds.right);
 	b.header(NAV_TITLES[index], PAGE_DESCRIPTIONS[index]);
+#ifdef CORAL_WIN7_COMPAT
+    b.hero(L"CORAL 拼音", L"版本 " + g_version, ID_AB_CHECKUPDATE, L"Win7 专版");
+    EnableWindow(GetDlgItem(s_pages[index], ID_AB_CHECKUPDATE), FALSE);
+    b.section(L"版本更新");
+    b.row(L"仅手动安装", L"此版本不接收普通版更新，请使用 Win7 专用安装包。", true);
+#else
 	b.hero(L"CORAL 拼音", L"版本 " + g_version, ID_AB_CHECKUPDATE, L"检查更新");
 	b.section(L"更新检查");
 	b.row(L"自动检查更新", L"每天检查一次，发现新版本时提醒；点击更新后下载并启动安装程序。", true);
 	b.toggle(ID_AB_AUTOCHECK);
+#endif
 	b.section(L"法律信息");
 	b.row(L"用户协议");
 	b.button(ID_AB_EULA, L"查看", ButtonTone::Link);
@@ -3702,9 +3725,11 @@ void SettingsWindow::loadSeniorPage()
 
 void SettingsWindow::loadAboutPage()
 {
+#ifndef CORAL_WIN7_COMPAT
     HWND page = s_pages[(int)SettingsEnum::SettingType::about];
     SendMessageW(GetDlgItem(page, ID_AB_AUTOCHECK), BM_SETCHECK,
         sConfig->getIsAutoCheck() ? BST_CHECKED : BST_UNCHECKED, 0);
+#endif
 }
 
 void SettingsWindow::loadSpeechPage()
@@ -3822,7 +3847,11 @@ void SettingsWindow::onCommand(WPARAM wParam, LPARAM lParam)
                 SetTimer(s_hwnd, kDefaultInputTimer, 100, nullptr);
             else
                 MessageBoxW(s_hwnd,
+#ifdef CORAL_WIN7_COMPAT
+                    L"请打开控制面板中的“区域和语言”，选择“键盘和语言”→“更改键盘”，设置默认输入语言。",
+#else
                     L"无法打开高级键盘设置。请进入“时间和语言”→“输入”→“高级键盘设置”，在“替代默认输入法”中选择输入法。",
+#endif
                     L"设置默认输入法", MB_OK | MB_ICONINFORMATION);
         }
         break;
@@ -3977,8 +4006,10 @@ void SettingsWindow::onCommand(WPARAM wParam, LPARAM lParam)
     case ID_S_VHELP: MessageBoxW(s_hwnd, coral::composition::kVModeHelp, L"V 模式使用方法", MB_OK | MB_ICONINFORMATION); break;
 
 	// ---- 关于页 ----
+#ifndef CORAL_WIN7_COMPAT
 	case ID_AB_CHECKUPDATE: coral::updates::UpdateCoordinator::instance().check_update(true); break;
 	case ID_AB_AUTOCHECK: sConfig->setIsAutoCheck(checked); break;
+#endif
 	case ID_AB_EULA: ShellExecuteW(nullptr, L"open", L"https://coralime.cn/privacy-policy/coral-pinyin/user-agreement", nullptr, nullptr, SW_SHOWNORMAL); break;
 	case ID_AB_PRIVACY: ShellExecuteW(nullptr, L"open", L"https://coralime.cn/privacy-policy/coral-pinyin/privacy-policy", nullptr, nullptr, SW_SHOWNORMAL); break;
 	}

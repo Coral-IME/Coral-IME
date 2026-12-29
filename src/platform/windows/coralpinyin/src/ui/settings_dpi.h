@@ -3,6 +3,9 @@
 #define CORAL_SRC_PLATFORM_WINDOWS_CORALPINYIN_SRC_UI_SETTINGS_DPI_H_INCLUDED
 
 #include "soft_canvas.h"
+#ifdef CORAL_WIN7_COMPAT
+#include "../../../common/win7_dpi.h"
+#endif
 
 namespace coral::settings_ui
 {
@@ -32,13 +35,20 @@ private:
 class DpiContext
 {
 public:
+#ifdef CORAL_WIN7_COMPAT
+    // Win7 由进程清单选择系统缩放，不支持逐线程切换。
+    explicit DpiContext(DPI_AWARENESS_CONTEXT) {}
+#else
     explicit DpiContext(DPI_AWARENESS_CONTEXT context)
         : previous_(::SetThreadDpiAwarenessContext(context)) {}
     ~DpiContext() { if (previous_) ::SetThreadDpiAwarenessContext(previous_); }
+#endif
     DpiContext(const DpiContext&) = delete;
     DpiContext& operator=(const DpiContext&) = delete;
 private:
+#ifndef CORAL_WIN7_COMPAT
     DPI_AWARENESS_CONTEXT previous_;
+#endif
 };
 
 class DpiCanvas : public coral::win32::soft::Canvas

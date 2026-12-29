@@ -51,6 +51,9 @@ namespace hlp {
 #if defined(_WIN32) || defined(_MSC_VER)
 	inline BOOL isAppContainer()
 	{
+#ifdef CORAL_WIN7_COMPAT
+        return FALSE;
+#else
 		static const BOOL isAppContainer = []() -> BOOL {
 			BOOL isAppContainerResult = FALSE;
 			HANDLE hToken = NULL;
@@ -62,6 +65,7 @@ namespace hlp {
 			return isAppContainerResult;
 		}();
 		return isAppContainer;
+#endif
 	}
 
 	inline UWPRunMode getUWPRunMode()
@@ -171,7 +175,11 @@ namespace hlp {
 
         if (pSD == nullptr)
         {
+#ifdef CORAL_WIN7_COMPAT
+            LPCWSTR szSDDL = L"S:(ML;;;;;LW)D:(A;;GA;;;WD)";
+#else
             LPCWSTR szSDDL = L"S:(ML;;;;;LW)D:(A;;GA;;;WD)(A;;GA;;;AC)";
+#endif
             if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 szSDDL,
                 SDDL_REVISION_1,

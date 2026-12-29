@@ -28,7 +28,12 @@ endif()
 # 所有目标统一放顶层 IDE 文件夹，避免平铺
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
+option(CORAL_WIN7_COMPAT "Build the separate Windows 7 SP1 compatibility variant" OFF)
 add_library(coral_msvc_defs INTERFACE)
+if(CORAL_WIN7_COMPAT)
+    # 只在兼容版定义，普通版的编译参数和执行路径保持原样。
+    target_compile_definitions(coral_msvc_defs INTERFACE CORAL_WIN7_COMPAT=1)
+endif()
 target_compile_definitions(coral_msvc_defs INTERFACE
     NOMINMAX
     WIN32

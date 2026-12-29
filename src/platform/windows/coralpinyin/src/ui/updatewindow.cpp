@@ -90,14 +90,22 @@ bool CoralUpdateWindow::create(const UpdateInfoLite& info, UpgradeMode mode) {
     }();
     if (!registered) return false;
     const HWND active = GetActiveWindow();
+#ifdef CORAL_WIN7_COMPAT
+    dpi_ = coral::win32::win7::system_dpi();
+#else
     dpi_ = active ? GetDpiForWindow(active) : GetDpiForSystem();
+#endif
     const DpiScale scale(dpi_);
     MONITORINFO monitor{ sizeof(monitor) };
     GetMonitorInfoW(MonitorFromWindow(active, MONITOR_DEFAULTTOPRIMARY), &monitor);
     const RECT area = monitor.rcWork;
     RECT rc{0, 0, scale.pixels(kWidth), scale.pixels(kHeight)};
     const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+#ifdef CORAL_WIN7_COMPAT
+    if (!AdjustWindowRectEx(&rc, style, FALSE, WS_EX_APPWINDOW)) return false;
+#else
     AdjustWindowRectExForDpi(&rc, style, FALSE, WS_EX_APPWINDOW, dpi_);
+#endif
     const int width = rc.right - rc.left, height = rc.bottom - rc.top;
     const int x = mode == UpgradeMode::Manual ? area.left + (area.right - area.left - width) / 2 : area.right - width - scale.pixels(16);
     const int y = mode == UpgradeMode::Manual ? area.top + (area.bottom - area.top - height) / 2 : area.bottom - height - scale.pixels(16);
@@ -266,7 +274,11 @@ LRESULT CALLBACK CoralUpdateWindow::wndProc(HWND hwnd, UINT msg, WPARAM wParam, 
     if (!self) return DefWindowProcW(hwnd, msg, wParam, lParam);
     switch (msg) {
     case WM_CREATE: {
+#ifdef CORAL_WIN7_COMPAT
+        self->dpi_ = coral::win32::win7::system_dpi();
+#else
         self->dpi_ = GetDpiForWindow(hwnd);
+#endif
         const auto make = [&](const wchar_t* cls, const wchar_t* text, DWORD style, int id) {
             HWND child = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | WS_TABSTOP | style, 0, 0, 0, 0,
                 hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), GetModuleHandleW(nullptr), nullptr);

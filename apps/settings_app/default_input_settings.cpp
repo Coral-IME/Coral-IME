@@ -10,6 +10,7 @@ namespace coral::settings_app
 {
 namespace
 {
+#ifndef CORAL_WIN7_COMPAT
 using Microsoft::WRL::ComPtr;
 
 bool is_windows_process(DWORD pid, const wchar_t* relative_path)
@@ -55,6 +56,7 @@ struct ComScope
     HRESULT result = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     ~ComScope() { if (SUCCEEDED(result)) CoUninitialize(); }
 };
+#endif
 }
 
 DefaultInputSettings::~DefaultInputSettings() { stop(); }
@@ -72,6 +74,17 @@ bool DefaultInputSettings::start(HWND owner)
     stop();
     cancelled_ = false;
     state_ = State::running;
+#ifdef CORAL_WIN7_COMPAT
+    // Win7 提供“区域和语言”控制面板。只打开系统页面，不修改用户的输入法顺序。
+    wchar_t system[MAX_PATH]{};
+    const UINT count = GetSystemDirectoryW(system, MAX_PATH);
+    const bool opened = count && count < MAX_PATH &&
+        reinterpret_cast<INT_PTR>(ShellExecuteW(owner, L"open",
+            (std::wstring(system) + L"\\control.exe").c_str(),
+            L"/name Microsoft.RegionAndLanguage", system, SW_SHOWNORMAL)) > 32;
+    state_ = opened ? State::succeeded : State::failed;
+    return opened;
+#else
     // keyboard-advanced 在 Windows 11 会落到语言和区域；先打开输入页，再调用其导航入口。
     if (reinterpret_cast<INT_PTR>(ShellExecuteW(owner, L"open", L"ms-settings:typing",
         nullptr, nullptr, SW_SHOWNORMAL)) <= 32) {
@@ -88,8 +101,10 @@ bool DefaultInputSettings::start(HWND owner)
         return false;
     }
     return true;
+#endif
 }
 
+#ifndef CORAL_WIN7_COMPAT
 void DefaultInputSettings::navigate()
 {
     ComScope com;
@@ -153,4 +168,5 @@ void DefaultInputSettings::navigate()
     }
     state_ = cancelled_ ? State::cancelled : State::failed;
 }
+#endif
 }

@@ -119,6 +119,14 @@ int main(int argc, char** argv) {
         const auto style = GetWindowLongPtrW(child, GWL_STYLE);
         Require((style & WS_CHILD) && !(style & (WS_CAPTION | WS_POPUP)), "Unexpected top-level chrome");
         auto* d = reinterpret_cast<Dialog*>(GetWindowLongPtrW(child, GWLP_USERDATA));
+#ifdef CORAL_WIN7_COMPAT
+        Require(d && IsProcessDPIAware(), "Missing system DPI dialog context");
+        HDC screen = GetDC(parent);
+        Require(screen != nullptr, "Cannot query owner DPI");
+        const int dpi = GetDeviceCaps(screen, LOGPIXELSX);
+        ReleaseDC(parent, screen);
+        Require(dpi > 0 && d->scale == dpi / 96.0f, "Initial dialog scale differs from owner DPI");
+#endif
         CheckBackdrop(parent, *d, viewport, content);
         RECT afterViewport{}, afterContent{};
         GetWindowRect(viewport, &afterViewport); GetWindowRect(content, &afterContent);

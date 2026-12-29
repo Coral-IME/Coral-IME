@@ -1,3 +1,10 @@
+if(CORAL_WIN7_COMPAT)
+    # 普通更新源没有兼容版分流，禁止兼容版向普通更新代理交付安装包。
+    option(CORAL_ENABLE_UPDATES "Enable HTTPS update checks and installer downloads" OFF)
+    if(CORAL_ENABLE_UPDATES)
+        message(FATAL_ERROR "CORAL_WIN7_COMPAT requires a separate build tree with CORAL_ENABLE_UPDATES=OFF")
+    endif()
+endif()
 option(CORAL_ENABLE_UPDATES "Enable HTTPS update checks and installer downloads" ON)
 set(CORAL_UPDATE_SERVICE_BASE_URL "https://coralime.cn" CACHE STRING "HTTPS update service base")
 set(CORAL_EFFECTIVE_UPDATE_SERVICE_BASE_URL "")

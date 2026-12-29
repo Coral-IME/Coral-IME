@@ -3,6 +3,9 @@
 #include "phrasecode.h"
 #include "settingswindow.h"
 #include "soft_canvas.h"
+#ifdef CORAL_WIN7_COMPAT
+#include "../../../common/win7_dpi.h"
+#endif
 #include "core_operations.h"
 
 #include <dwmapi.h>
@@ -238,7 +241,11 @@ void AddPhraseDialog::show(HWND owner, const Request& request)
 	auto d = std::make_unique<Dialog>();
 	d->owner = owner;
 	d->request = request;
+#ifdef CORAL_WIN7_COMPAT
+    d->scale = static_cast<float>(coral::win32::win7::system_dpi()) / 96.0f;
+#else
 	d->scale = static_cast<float>(owner ? GetDpiForWindow(owner) : GetDpiForSystem()) / 96.0f;
+#endif
 	RECT area{};
 	if (owner) GetWindowRect(owner, &area);
 	else SystemParametersInfoW(SPI_GETWORKAREA, 0, &area, 0);

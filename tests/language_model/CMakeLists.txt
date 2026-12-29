@@ -11,6 +11,14 @@ set_tests_properties(surface_model_format PROPERTIES TIMEOUT 60)
 add_test(NAME character_model COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/test_character_model.py $<TARGET_FILE:coral_character_probe>)
 set_tests_properties(character_model PROPERTIES TIMEOUT 60)
+add_executable(segment_rerank_test segment_rerank_test.cpp)
+target_link_libraries(segment_rerank_test PRIVATE coral::language_model)
+if(MSVC)
+    target_compile_options(segment_rerank_test PRIVATE /utf-8)
+endif()
+add_test(NAME segment_rerank COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/test_character_model.py --segment $<TARGET_FILE:segment_rerank_test>)
+set_tests_properties(segment_rerank PROPERTIES TIMEOUT 30)
 add_test(NAME candidate_ranker COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/test_candidate_ranker.py $<TARGET_FILE:coral_ranker_probe>)
 set_tests_properties(candidate_ranker PROPERTIES TIMEOUT 60)

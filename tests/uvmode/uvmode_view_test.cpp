@@ -1,4 +1,7 @@
 #include "candidate_view.h"
+#ifdef CORAL_WIN7_COMPAT
+#include "../../src/platform/windows/common/win7_dpi.h"
+#endif
 #include "coral/composition/assist_hints.h"
 #include <filesystem>
 #include <fstream>
@@ -45,6 +48,12 @@ int main(int argc, char** argv) {
     HWND window = ::CreateWindowExW(0, L"STATIC", L"UV render test", WS_POPUP,
         0, 0, 640, 480, nullptr, nullptr, ::GetModuleHandleW(nullptr), nullptr);
     CHECK(window);
+#ifdef CORAL_WIN7_COMPAT
+    CHECK(::IsProcessDPIAware());
+    const RECT physical{12, 20, 13, 42};
+    const auto unchanged = coral::win32::win7::physical_anchor(window, physical);
+    CHECK(::EqualRect(&physical, &unchanged));
+#endif
     using namespace coral::composition;
     CandidateRenderSnapshot snapshot;
     snapshot.context = {1, 1, 1};
@@ -152,7 +161,11 @@ int main(int argc, char** argv) {
                 view.update(window, snapshot);
                 CHECK(view.rowCount() == 1 && view.visibleRows() == 1);
                 HDC dc = ::GetDC(window);
+#ifdef CORAL_WIN7_COMPAT
+                const UINT dpi = ::GetDeviceCaps(dc, LOGPIXELSX);
+#else
                 const UINT dpi = ::GetDpiForWindow(window);
+#endif
                 const std::wstring font_name(font, font + std::strlen(font));
                 const auto scale = [&](int value) { return ::MulDiv(::MulDiv(value, dpi, 96), font_size, 16); };
                 HFONT word_font = ::CreateFontW(-::MulDiv(font_size, dpi, 96), 0, 0, 0, FW_NORMAL,
@@ -205,6 +218,18 @@ int main(int argc, char** argv) {
         const RECT toggle = view.expandRect();
         const LONG y = (toggle.top + toggle.bottom) / 2;
         CHECK(view.rowCount() == 1 && centers.size() == 5);
+#ifdef CORAL_WIN7_COMPAT
+        // 负坐标副屏、常规光标及右下角翻转，均按可见面板边界验证。
+        const RECT work{-1920, -100, 0, 980};
+        const int gap = MulDiv(2, dpi, 96);
+        const auto panel = view.panelRect();
+        const POINT normal = view.place({-1600, 120, -1599, 142}, work, gap);
+        CHECK(normal.x + panel.left == -1600 && normal.y + panel.top == 142 + gap);
+        const POINT edge = view.place({-4, 950, -3, 976}, work, gap);
+        CHECK(edge.x + panel.right == work.right && edge.y + panel.bottom == 950 - gap);
+        const POINT outside = view.place({-2010, -151, -2009, -120}, work, gap);
+        CHECK(outside.x + panel.left == work.left && outside.y + panel.top == work.top);
+#endif
         CHECK(centers[1] - centers[0] > centers[4] - centers[3]);
         CHECK(centers[0] < view.panelRect().left + MulDiv(56, dpi, 96));
         for (int i = 0; i < 5; ++i)

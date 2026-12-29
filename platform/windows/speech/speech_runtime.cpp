@@ -1,4 +1,7 @@
 #include "speech_runtime.h"
+#ifdef CORAL_WIN7_COMPAT
+#include "../../../src/platform/windows/common/win7_dpi.h"
+#endif
 #include "coral/speech/shortcut.h"
 #include <UIAutomation.h>
 #include <wrl/client.h>
@@ -26,6 +29,9 @@ std::wstring failure_text(const Result& result) {
     case Failure::kMissingCredentials: return L"请先在语音设置中保存凭据";
     case Failure::kCredentials: return L"语音凭据验证失败，请检查设置";
     case Failure::kTimeout: return L"识别超时，请重新按住快捷键说话";
+#ifdef CORAL_WIN7_COMPAT
+    case Failure::kSecureConnection: return L"安全连接失败，请检查时间、证书和 TLS 1.2";
+#endif
     case Failure::kNetwork: return L"网络连接失败，请稍后重试";
     case Failure::kInvalidAudio: return L"录音太短或无效，请重新说话";
     case Failure::kRejected: return L"语音服务未完成识别，请检查账户状态";
@@ -68,6 +74,10 @@ bool has_caret(HWND focus, const GUITHREADINFO& gui) {
         timed->put_ConnectionTimeout(1000);
         timed->put_TransactionTimeout(1000);
     }
+#ifdef CORAL_WIN7_COMPAT
+    // 旧系统没有超时控制时，只信任前面确认的原生插入光标，走已有复制提示。
+    if (!timed) return false;
+#endif
     ComPtr<IUIAutomationElement> element;
     if (FAILED(automation->GetFocusedElement(&element)) || !element) return false;
     BOOL password = FALSE;
@@ -152,14 +162,20 @@ private:
     int scaled(int value) const { return MulDiv(value, static_cast<int>(dpi_), 96); }
     bool create_window() {
         if (window_) return true;
+#ifdef CORAL_WIN7_COMPAT
+        dpi_ = coral::win32::win7::system_dpi();
+#else
         const auto previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         dpi_ = target_ ? GetDpiForWindow(target_) : GetDpiForSystem();
+#endif
         if (!dpi_) dpi_ = 96;
         window_ = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
             kSpeechWindowClass, L"语音输入", WS_POPUP, 0, 0, scaled(56), scaled(56),
             nullptr, nullptr, GetModuleHandleW(nullptr), this);
+#ifndef CORAL_WIN7_COMPAT
         if (window_) dpi_ = GetDpiForWindow(window_);
         if (previous) SetThreadDpiAwarenessContext(previous);
+#endif
         return window_ != nullptr;
     }
     void position_window() {

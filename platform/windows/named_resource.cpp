@@ -47,7 +47,11 @@ struct Security {
     SECURITY_ATTRIBUTES attributes{sizeof(SECURITY_ATTRIBUTES), nullptr, FALSE};
     Security() {
         if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
+#ifdef CORAL_WIN7_COMPAT
+            L"S:(ML;;;;;LW)D:(A;;GA;;;WD)", SDDL_REVISION_1, &descriptor, nullptr))
+#else
             L"S:(ML;;;;;LW)D:(A;;GA;;;WD)(A;;GA;;;AC)", SDDL_REVISION_1, &descriptor, nullptr))
+#endif
             attributes.lpSecurityDescriptor = descriptor;
     }
     ~Security() { if (descriptor) LocalFree(descriptor); }

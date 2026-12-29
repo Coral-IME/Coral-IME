@@ -1,6 +1,9 @@
 #include "coral/product/product_identity.h"
 #include "renderer_protocol.h"
 #include "candidate_view.h"
+#ifdef CORAL_WIN7_COMPAT
+#include "../common/win7_dpi.h"
+#endif
 #include "candidate_backdrop.h"
 #include "../common/search_package_sid.h"
 #include "resource.h"
@@ -190,10 +193,14 @@ int ScalePresentedCandidate(int value, UINT dpi)
 
 UINT WindowDpi(HWND window)
 {
+#ifdef CORAL_WIN7_COMPAT
+    return coral::win32::win7::system_dpi();
+#else
 	using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
 	static auto getDpi = reinterpret_cast<GetDpiForWindowFn>(
 		::GetProcAddress(::GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
 	return getDpi ? getDpi(window) : 96;
+#endif
 }
 
 DWORD ForegroundProcessId()
@@ -312,6 +319,9 @@ bool BuildPipeSecurity(SECURITY_ATTRIBUTES& attributes, LocalMemory& descriptor)
 	// 常规渲染器仍对 AppContainer 客户端可用。
 	std::wstring sddl = coral::renderer_ipc::UsesHighIntegrityRenderer()
 		? L"D:P(A;;GA;;;SY)(A;;GA;;;" + std::wstring(sid) + L")S:(ML;;NW;;;HI)"
+#ifdef CORAL_WIN7_COMPAT
+        : L"D:P(A;;GA;;;SY)(A;;GA;;;" + std::wstring(sid) + L")S:(ML;;NW;;;LW)";
+#else
 		: L"D:P(A;;GA;;;SY)(A;;GA;;;" + std::wstring(sid) +
 			L")(A;;GRGW;;;AC)";
 	if (!coral::renderer_ipc::UsesHighIntegrityRenderer())
@@ -320,6 +330,7 @@ bool BuildPipeSecurity(SECURITY_ATTRIBUTES& attributes, LocalMemory& descriptor)
 			sddl += L"(A;;GRGW;;;" + packageSid + L")";
 		sddl += L"S:(ML;;NW;;;LW)";
 	}
+#endif
 	if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1,
 		reinterpret_cast<PSECURITY_DESCRIPTOR*>(&descriptor.value), nullptr))
 		return false;
@@ -1518,10 +1529,12 @@ private:
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
 {
+#ifndef CORAL_WIN7_COMPAT
 	using SetDpiAwarenessFn = BOOL(WINAPI*)(DPI_AWARENESS_CONTEXT);
 	if (auto setDpiAwareness = reinterpret_cast<SetDpiAwarenessFn>(
 		::GetProcAddress(::GetModuleHandleW(L"user32.dll"), "SetProcessDpiAwarenessContext")))
 		setDpiAwareness(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+#endif
 	DWORD session_id = 0;
 	::ProcessIdToSessionId(::GetCurrentProcessId(), &session_id);
 	const std::wstring mutexName = coral::product::kRendererMutexPrefixWide + std::to_wstring(session_id) +

@@ -928,28 +928,29 @@ void coral::phonetics::CandidateDecoder::apply_sentence(const coral::language_mo
 
 namespace {
 // 两条路径使用同一资格检查。短半句在合并续接后统一打分，更长的组句保留原后台排序。
-std::vector<size_t> segment_positions(std::string_view input,
+std::vector<size_t> segment_positions(std::string_view input, std::string_view context,
     const std::vector<coral::phonetics::CandidateResult>& items)
 {
-    constexpr size_t kSegmentLimit = 8;
-    constexpr size_t kMaxSegmentCharacters = 7;
+    using coral::language_model::CharacterModel;
     if (input.size() < 2 || items.size() < 2) return {};
     const auto& readings = items.front().pinyin;
-    if (readings.empty() || readings.size() > kMaxSegmentCharacters) return {};
+    if (readings.empty() || readings.size() > CharacterModel::kMaxSegmentCharacters) return {};
     size_t at = 0;
     for (const auto& reading : readings) {
-        if (reading.empty() || coral::phonetics::syntax::is_jian_pin(reading) ||
-            input.substr(at, reading.size()) != reading) return {};
+        if (!coral::phonetics::syntax::is_valid_full_pinyin(reading) ||
+            coral::phonetics::syntax::is_jian_pin(reading) || input.substr(at, reading.size()) != reading) return {};
         at += reading.size();
     }
     if (at != input.size()) return {};
 
     std::vector<std::string_view> cells;
+    // 两处共用前文门槛，避免普通组句让出评分后，逐段评分又因标点跳过。
+    if (!han_cells(context, cells)) return {};
     std::vector<size_t> positions;
-    for (size_t i = 0; i < items.size() && i < kSegmentLimit; ++i) {
+    for (size_t i = 0; i < items.size() && i < CharacterModel::kMaxSegmentCandidates; ++i) {
         const auto& item = items[i];
-        if (item.is_corrected || item.is_correction_supplement || item.pinyin != readings ||
-            !han_cells(item.sentence, cells) || cells.size() != readings.size()) continue;
+        if (item.is_corrected || item.is_correction_supplement || item.is_fixed_candidate || item.index >= 0 ||
+            item.pinyin != readings || !han_cells(item.sentence, cells) || cells.size() != readings.size()) continue;
         positions.push_back(i);
     }
     if (positions.size() < 2 || positions.front() != 0) return {};
@@ -962,31 +963,19 @@ void coral::phonetics::CandidateDecoder::rerank_segment(
 {
     if (!allow_segment_ || !smart_candidates_ || character_paths_requested_ || character_context_.empty() ||
         !language_model_ || !language_model_->character_model() || language_model_->character_weight() <= 0) return;
-    const auto positions = segment_positions(input, items);
+    const auto positions = segment_positions(input, character_context_, items);
     if (positions.empty()) return;
+    // 合格项完整覆盖同一串按键，统一还原到对数分尺度，再与语义分比较。
     std::vector<std::string_view> texts;
-    for (size_t i : positions) texts.push_back(items[i].sentence);
-    std::vector<size_t> order(positions.size());
-    std::iota(order.begin(), order.end(), size_t{0});
-    std::vector<double> scores;
-    if (!coral::language_model::CharacterRerankScope::score(language_model_->shared_character_model(),
-            character_context_, texts, scores, {}, true) ||
-        scores.size() != positions.size() || !std::isfinite(scores.front())) return;
-
-    // 相对首选的对数分优势先扣去一个单位。默认字符权重 0.5 对应逐段斜率 1.5。
-    const double scale = 3.0 * language_model_->character_weight() / (1.0 + input.size());
-    std::vector<double> values;
-    bool boosted = false;
-    for (size_t i : order) {
-        const double advantage = std::isfinite(scores[i]) ?
-            std::clamp(scores[i] - scores.front() - 1.0, 0.0, 15.0) : 0.0;
-        boosted |= advantage > 0;
-        values.push_back(items[positions[i]].ordering_score() + scale * advantage);
+    std::vector<double> base;
+    for (size_t i : positions) {
+        texts.push_back(items[i].sentence);
+        base.push_back(items[i].ordering_score() * (1.0 + input.size()));
     }
-    if (!boosted) return;
+    const auto order = coral::language_model::CharacterRerankScope::segment_order(
+        language_model_->shared_character_model(), character_context_, texts, base, language_model_->character_weight());
+    if (order.empty()) return;
     // 只置换合格槽位，保留候选的词频、读音和学习元数据。
-    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return values[a] > values[b]; });
-    if (std::is_sorted(order.begin(), order.end())) return;
     vector<CandidateResult> sorted;
     sorted.reserve(order.size());
     for (size_t i : order) sorted.push_back(std::move(items[positions[i]]));
@@ -1008,7 +997,7 @@ void coral::phonetics::CandidateDecoder::rerank_character_paths(
     if (!eligible(paths.front().sentence)) return;
     const auto* model = language_model_->character_model();
     if (model && language_model_->character_weight() > 0 && allow_segment_ && !character_context_.empty() &&
-        !segment_positions(lattice_->input_pinyin(), paths).empty()) return;
+        !segment_positions(lattice_->input_pinyin(), character_context_, paths).empty()) return;
 #if defined(_WIN32)
     const auto* trace_path = _wgetenv(L"CORAL_CHARACTER_TRACE");
     const auto* ranking_trace_path = _wgetenv(L"CORAL_RANKING_TRACE");

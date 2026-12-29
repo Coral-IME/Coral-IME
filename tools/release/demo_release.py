@@ -24,9 +24,51 @@ def digest(path):
     return checksum.hexdigest()
 
 
+def verify_win7_package(directory, modern, runtime_dir):
+    win7 = json.loads((directory / 'win7-manifest.json').read_text(encoding='utf-8'))
+    staged = json.loads((directory / 'stage/package-manifest.json').read_text(encoding='utf-8'))
+    version = modern['version']
+    edition = 'demo' if modern['edition'] == 'demo' else 'test'
+    if (win7.get('version') != version or win7.get('edition') != edition
+            or win7.get('updates') is not False or staged.get('edition') != modern['edition']
+            or staged.get('version') != version or staged.get('complete') is not True):
+        raise ValueError('Win7 安装包的版本、发行类型或更新设置不匹配')
+    runtime_manifest = runtime_dir / 'runtime-manifest.json'
+    if (digest(runtime_manifest) != modern['runtime_manifest_sha256']
+            or not win7.get('runtime_manifest_sha256')
+            or staged['runtime_manifest_sha256'] != win7['runtime_manifest_sha256']):
+        raise ValueError('运行资源与安装包清单不匹配')
+    for key in ('runtime', 'character_model', 'sentence_model', 'candidate_ranker',
+                'ranking_profile', 'pair_bonus_source'):
+        if modern.get(key) != staged.get(key):
+            raise ValueError(f'两套安装内容的 {key} 不一致')
+
+    data_root = 'data/generallexicon/'
+    tables = (modern.get('precompiled_tables') or {}).get('files')
+    runtime_files = json.loads(runtime_manifest.read_text(encoding='utf-8'))['files']
+    for name in ('mainlexicon.coral', 'languagemodel.coral'):
+        path = data_root + name
+        if win7['files'].get(path) != (tables[name] if tables else runtime_files[path]):
+            raise ValueError(f'两套安装内容的词库表不一致 {path}')
+    layout_specific = {data_root + name for name in (
+        'mainlexicon.coral', 'languagemodel.coral', 'surface_tables.cstpack.xz', 'startup.idx',
+        'dictionary_bundle.dictpack.lzma2', 'coral_lexicon_builder.exe', 'coral_bundle_decoder.exe',
+        'coral_table_restore.exe')}
+    for record, other in ((modern, win7), (win7, modern)):
+        for path, info in record['files'].items():
+            if path.startswith(('data/', 'config/')) and path not in layout_specific:
+                if info != other['files'].get(path):
+                    raise ValueError(f'两套安装内容的资源不一致 {path}')
+
+    installer = directory / f'coralpinyin-win7-sp1-x64-{edition}-{version}.exe'
+    if digest(installer) != win7['installer_sha256']:
+        raise ValueError('Win7 安装包的 SHA-256 与清单不一致')
+    return installer, win7['installer_sha256']
+
+
 def bundle(package_dir, output_dir, version, source_sha, repository, run_url,
            edition='demo', data_lock=None, test_summary=None, automatic_updates=False,
-           description=''):
+           description='', win7_package_dir=None, runtime_dir=None):
     app_version(version)
     if not re.fullmatch(r'[0-9a-f]{40}', source_sha):
         raise ValueError('A full source commit SHA is required')
@@ -43,7 +85,7 @@ def bundle(package_dir, output_dir, version, source_sha, repository, run_url,
     expected_edition = 'demo' if edition == 'demo' else 'standard'
     if (manifest.get('complete') is not True or manifest.get('installer_compiled') is not True
             or manifest.get('version') != version or manifest.get('sign_mode') != 'None'
-            or manifest.get('edition') != expected_edition):
+            or manifest.get('edition') != expected_edition or 'windows_targets' in manifest):
         raise ValueError('Expected a complete, unsigned package with the requested version')
     lock = None
     summary = None
@@ -99,6 +141,10 @@ def bundle(package_dir, output_dir, version, source_sha, repository, run_url,
     installer_hash = digest(installer)
     if manifest.get('installer_sha256') != installer_hash:
         raise ValueError('Installer SHA-256 differs from the package manifest')
+    if (win7_package_dir is None) != (runtime_dir is None):
+        raise ValueError('发布 Win7 安装包时需要同时指定普通包的运行资源目录')
+    if win7_package_dir is not None:
+        win7_installer, win7_hash = verify_win7_package(win7_package_dir, manifest, runtime_dir)
 
     # 新建输出目录，防止重跑时把旧安装包或无关文件混入下载产物。
     output_dir.mkdir(parents=True, exist_ok=False)
@@ -121,6 +167,11 @@ def bundle(package_dir, output_dir, version, source_sha, repository, run_url,
         'release_description': description.strip(),
         'installer': {'name': installer_name, 'sha256': installer_hash},
     }
+    if win7_package_dir is not None:
+        shutil.copyfile(win7_installer, output_dir / win7_installer.name)
+        shutil.copyfile(win7_package_dir / 'win7-manifest.json', output_dir / 'win7-manifest.json')
+        record['win7_installer'] = {'name': win7_installer.name, 'sha256': win7_hash,
+                                   'size': win7_installer.stat().st_size, 'automatic_updates': False}
     if summary is not None:
         record['formal_data_tests'] = summary
         if lock.get('character_model'):
@@ -180,6 +231,9 @@ Code signing policy：https://github.com/{repository}/blob/{source_sha}/docs/cod
 下载 `{installer_name}`；GitHub 自动附带的 Source code 文件是源码，不是安装包。
 校验值见 SHA256SUMS.txt，构建来源见 BUILD_INFO.json。
 '''
+    if win7_package_dir is not None:
+        notes += (f'\n64 位 Windows 10 及以上使用上面的普通安装包。\n'
+                  f'Windows 7 SP1 x64 请下载 `{win7_installer.name}`，仅支持全新安装，后续版本需手动下载。\n')
     (output_dir / 'RELEASE_NOTES.md').write_text(notes, encoding='utf-8')
     sums = ''.join(digest(path) + '  ' + path.name + '\n'
                    for path in sorted(output_dir.iterdir()))
@@ -204,15 +258,17 @@ def main():
     prepare.add_argument('--test-summary', type=Path)
     prepare.add_argument('--automatic-updates', action='store_true')
     prepare.add_argument('--description', default='')
+    prepare.add_argument('--win7-package-dir', type=Path)
+    prepare.add_argument('--runtime-dir', type=Path, help='普通安装包对应的运行资源目录')
     args = parser.parse_args()
     try:
         if args.command == 'bundle':
             bundle(args.package_dir, args.output_dir, args.version, args.source_sha,
                    args.repository, args.run_url, args.edition, args.data_lock, args.test_summary,
-                   args.automatic_updates, args.description)
+                   args.automatic_updates, args.description, args.win7_package_dir, args.runtime_dir)
         else:
             print('Valid demo version: ' + args.version)
-    except (ValueError, OSError) as error:
+    except (ValueError, OSError, KeyError) as error:
         parser.exit(1, str(error) + '\n')
 
 

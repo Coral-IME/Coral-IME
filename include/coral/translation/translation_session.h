@@ -11,7 +11,11 @@ namespace coral::translation {
 
 enum class Status { kIdle, kMissingKey, kNotConnected, kLoading, kReady, kFailed };
 enum class Failure { kNone, kCredentials, kNetwork, kTimeout, kRejected, kLanguage,
+#ifdef CORAL_WIN7_COMPAT
+    kInvalidResponse, kCancelled, kInternal, kSecureConnection };
+#else
     kInvalidResponse, kCancelled, kInternal };
+#endif
 
 struct Request {
     std::uint64_t id = 0;
@@ -79,6 +83,9 @@ public:
         case Status::kFailed:
             switch (failure_) {
             case Failure::kCredentials: return L"翻译凭据无效，请检查 AccessKey ID 和 Secret；Esc 返回输入";
+#ifdef CORAL_WIN7_COMPAT
+            case Failure::kSecureConnection: return L"翻译安全连接失败，请检查系统时间、证书和 TLS 1.2；Esc 返回输入";
+#endif
             case Failure::kNetwork: return L"翻译连接失败，请检查网络；Esc 返回输入";
             case Failure::kTimeout: return L"翻译请求超时，请稍后重试；Esc 返回输入";
             case Failure::kRejected: return L"翻译请求被服务拒绝，请检查凭据或账户设置；Esc 返回输入";

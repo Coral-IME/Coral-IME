@@ -26,7 +26,17 @@ public:
     // 不支持的候选返回 NaN；资源预算失败返回 false，调用方保留原排序。
     bool score_candidates(std::string_view context, const std::vector<std::string_view>& texts,
         std::vector<double>& scores, const std::function<bool()>& cancelled = {}) const;
+    // 同一名单只比较发音切分一致的短片段，词格筛选和模型入口共用上限。
+    static constexpr std::size_t kMaxSegmentCandidates = 8;
+    static constexpr std::size_t kMaxSegmentCharacters = 7;
+    // 未知字断开历史。返回实际可用的连续字符数，不执行神经推理。
+    std::size_t context_length(std::string_view context) const;
+    // 连续输入短名单专用：在整段条件分上复核远处话题，普通组句和原始概率接口不参与。
+    bool score_segment(std::string_view context, const std::vector<std::string_view>& texts,
+        std::vector<double>& scores, const std::function<bool()>& cancelled = {}) const;
 private:
+    bool score_impl(std::string_view context, const std::vector<std::string_view>& texts,
+        std::vector<double>& scores, const std::function<bool()>& cancelled, bool segment) const;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

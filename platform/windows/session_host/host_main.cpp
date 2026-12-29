@@ -97,9 +97,11 @@ bool build_security(SECURITY_ATTRIBUTES& attributes, LocalMemory& descriptor, bo
     std::wstring sddl = L"D:P(A;;GA;;;SY)(A;;GA;;;" + std::wstring(sid_text) + L")";
     if (pipe_access)
     {
+#ifndef CORAL_WIN7_COMPAT
         // 保留受限 AppContainer 与搜索包的访问路径。
         sddl += L"(A;;GRGW;;;AC)";
         for (const auto& sid : coral::win32::SearchPackageSids()) sddl += L"(A;;GRGW;;;" + sid + L")";
+#endif
         sddl += L"S:(ML;;NW;;;LW)";
     }
     if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1,

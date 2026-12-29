@@ -1,6 +1,9 @@
 #include <windows.h>
 #include <bcrypt.h>
 #include <curl/curl.h>
+#ifdef CORAL_WIN7_COMPAT
+#include "coral/net/win7_https.h"
+#endif
 #include <rapidjson/document.h>
 #include "aliyun_protocol.h"
 #include "coral/translation/languages.h"
@@ -173,6 +176,9 @@ Result translate_general(const Request& request, const Credentials& credentials,
             transfer.headers = appended;
         }
         const bool configured =
+#ifdef CORAL_WIN7_COMPAT
+            coral::net::win7::configure_https(transfer.easy) &&
+#endif
             curl_easy_setopt(transfer.easy, CURLOPT_URL, "https://mt.aliyuncs.com/") == CURLE_OK &&
             curl_easy_setopt(transfer.easy, CURLOPT_PROTOCOLS_STR, "https") == CURLE_OK &&
             curl_easy_setopt(transfer.easy, CURLOPT_FOLLOWLOCATION, 0L) == CURLE_OK &&
@@ -201,6 +207,10 @@ Result translate_general(const Request& request, const Credentials& credentials,
                 if (message->data.result != CURLE_OK) {
                     auto failure = failed(request.id, message->data.result == CURLE_OPERATION_TIMEDOUT ? Failure::kTimeout : Failure::kNetwork);
                     failure.transport_error = static_cast<int>(message->data.result);
+#ifdef CORAL_WIN7_COMPAT
+                    if (coral::net::win7::secure_connection_failed(message->data.result))
+                        failure.failure = Failure::kSecureConnection;
+#endif
                     return failure;
                 }
                 if (cancelled(stop)) return failed(request.id, Failure::kCancelled);

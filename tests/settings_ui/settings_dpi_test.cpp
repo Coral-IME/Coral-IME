@@ -197,8 +197,13 @@ void check_scale(HWND window, UINT dpi, const std::filesystem::path& output)
     save_page(window, output / ("speech-" + std::to_string(dpi) + ".png"));
     SettingsWindow::switchPage((int)SettingsEnum::SettingType::about);
     HWND auto_check = GetDlgItem(SettingsWindow::s_pages[(int)SettingsEnum::SettingType::about], ID_AB_AUTOCHECK);
+#ifdef CORAL_WIN7_COMPAT
+    const HWND check = GetDlgItem(SettingsWindow::s_pages[(int)SettingsEnum::SettingType::about], ID_AB_CHECKUPDATE);
+    require(!auto_check && check && !IsWindowEnabled(check), "Win7 must not offer ordinary updates");
+#else
     require(auto_check != nullptr && SendMessageW(auto_check, BM_GETCHECK, 0, 0) == BST_CHECKED,
         "Automatic update check switch missing or not enabled by default");
+#endif
     save_page(window, output / ("about-" + std::to_string(dpi) + ".png"));
     SettingsWindow::switchPage(2);
     HWND slider = GetDlgItem(SettingsWindow::s_pages[2], ID_A_OPACITY);
@@ -293,6 +298,11 @@ void check_shortcut_conflicts(HWND window, const std::filesystem::path& output)
     }
     require(sConfig->get_smart_prediction(), "Smart candidates changed prediction");
     HWND about = SettingsWindow::s_pages[(int)SettingsEnum::SettingType::about];
+#ifdef CORAL_WIN7_COMPAT
+    const bool preference = sConfig->getIsAutoCheck();
+    SendMessageW(about, WM_COMMAND, MAKEWPARAM(ID_AB_AUTOCHECK, BN_CLICKED), 0);
+    require(sConfig->getIsAutoCheck() == preference, "Disabled Win7 update command changed preferences");
+#else
     click(about, ID_AB_AUTOCHECK, false);
     SettingsIniManager update_saved(ini_path.string());
     require(!sConfig->getIsAutoCheck() && update_saved.load()
@@ -300,6 +310,7 @@ void check_shortcut_conflicts(HWND window, const std::filesystem::path& output)
     click(about, ID_AB_AUTOCHECK, true);
     require(sConfig->getIsAutoCheck() && update_saved.load()
         && update_saved.getSettingsConfig<bool>("isAutoCheck", false), "About page did not persist enabling automatic checks");
+#endif
     require(!sConfig->get_minus_equals_page_enabled() && sConfig->get_translation_shortcut() == "=", "Wrong clean defaults");
     shortcut_messages.clear();
     click(keyboard, ID_K_FLIPMINUS, true);
@@ -474,14 +485,23 @@ void check_update_notice_window(const std::filesystem::path& output)
     require(std::wstring(text) == L"立即更新", "Package action is missing");
     RECT initial_client{};
     GetClientRect(window, &initial_client);
+#ifdef CORAL_WIN7_COMPAT
+    const auto initial_size = DpiScale(coral::win32::win7::system_dpi()).logical(initial_client);
+#else
     const auto initial_size = DpiScale(GetDpiForWindow(window)).logical(initial_client);
+#endif
     require(initial_size.right == 400 && initial_size.bottom == 280, "Update notice is not compact");
     RECT frame{};
     for (const UINT dpi : {96u, 120u, 144u, 192u}) {
         DpiScale scale(dpi);
         frame = {0, 0, scale.pixels(initial_size.right), scale.pixels(initial_size.bottom)};
+#ifdef CORAL_WIN7_COMPAT
+        require(AdjustWindowRectEx(&frame, static_cast<DWORD>(GetWindowLongPtrW(window, GWL_STYLE)), FALSE,
+            static_cast<DWORD>(GetWindowLongPtrW(window, GWL_EXSTYLE))), "Cannot size system-DPI frame");
+#else
         AdjustWindowRectExForDpi(&frame, static_cast<DWORD>(GetWindowLongPtrW(window, GWL_STYLE)), FALSE,
             static_cast<DWORD>(GetWindowLongPtrW(window, GWL_EXSTYLE)), dpi);
+#endif
         SendMessageW(window, WM_DPICHANGED, MAKEWPARAM(dpi, dpi), reinterpret_cast<LPARAM>(&frame));
         HWND notes = GetDlgItem(window, 0x2203);
         LOGFONTW font{};
@@ -499,8 +519,13 @@ void check_update_notice_window(const std::filesystem::path& output)
         save_page(window, output / ("update-ready-" + std::to_string(dpi) + ".png"));
     }
     frame = {0, 0, DpiScale(144).pixels(initial_size.right), DpiScale(144).pixels(initial_size.bottom)};
+#ifdef CORAL_WIN7_COMPAT
+    require(AdjustWindowRectEx(&frame, static_cast<DWORD>(GetWindowLongPtrW(window, GWL_STYLE)), FALSE,
+        static_cast<DWORD>(GetWindowLongPtrW(window, GWL_EXSTYLE))), "Cannot size system-DPI frame");
+#else
     AdjustWindowRectExForDpi(&frame, static_cast<DWORD>(GetWindowLongPtrW(window, GWL_STYLE)), FALSE,
         static_cast<DWORD>(GetWindowLongPtrW(window, GWL_EXSTYLE)), 144);
+#endif
     SendMessageW(window, WM_DPICHANGED, MAKEWPARAM(144, 144), reinterpret_cast<LPARAM>(&frame));
     opened = 0;
     int ticks = 0;
@@ -534,7 +559,12 @@ int main(int argc, char** argv)
 {
     try {
         require(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)), "Cannot initialize image codecs");
+#ifdef CORAL_WIN7_COMPAT
+        const BOOL original = IsProcessDPIAware();
+        require(original, "Missing system DPI awareness manifest");
+#else
         const auto original = GetThreadDpiAwarenessContext();
+#endif
         const auto output = std::filesystem::path(argc > 1 ? argv[1] : "dpi-renders");
         std::filesystem::create_directories(output);
         check_update_notice_window(output);
@@ -551,14 +581,26 @@ int main(int argc, char** argv)
                 require(!SettingsWindow::s_page_ready[i] && !GetWindow(SettingsWindow::s_pages[i], GW_CHILD),
                     "Hidden settings controls were created at startup");
             require(settings_launches.empty(), "Opening preferences launched system settings automatically");
+#ifdef CORAL_WIN7_COMPAT
+            HDC dc = GetDC(window);
+            require(dc != nullptr, "Cannot measure settings DPI");
+            const UINT actual_dpi = GetDeviceCaps(dc, LOGPIXELSX);
+            ReleaseDC(window, dc);
+            require(actual_dpi && g_dpi.dpi() == actual_dpi, "Opening scale differs from system DPI");
+#else
             require(AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(window),
                 DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2), "Settings window did not opt into per-monitor V2");
             require(g_dpi.dpi() == GetDpiForWindow(window), "Opening scale differs from the actual monitor DPI");
+#endif
             RECT initial{};
             GetWindowRect(window, &initial);
             require(initial.right - initial.left == g_dpi.pixels(WINDOW_W) &&
                 initial.bottom - initial.top == g_dpi.pixels(WINDOW_H), "Initial window size does not follow monitor DPI");
+#ifdef CORAL_WIN7_COMPAT
+            std::cout << "[PASS] System DPI " << actual_dpi << " with system awareness\n";
+#else
             std::cout << "[PASS] Actual window DPI " << GetDpiForWindow(window) << " with per-monitor V2 awareness\n";
+#endif
             for (UINT dpi : { 96u, 120u, 144u, 192u }) {
                 check_scale(window, dpi, output);
                 std::cout << "[PASS] DPI " << dpi << " fonts, caches, navigation, scrolling, toggle, slider, combo\n";
@@ -570,7 +612,11 @@ int main(int argc, char** argv)
                 SendMessageW(SettingsWindow::s_pages[0], WM_COMMAND, MAKEWPARAM(ID_R_DEFAULT_INPUT, BN_CLICKED),
                     reinterpret_cast<LPARAM>(default_input));
                 require(shortcut_messages.size() == messages_before + 1 &&
+#ifdef CORAL_WIN7_COMPAT
+                    shortcut_messages.back().find(L"更改键盘") != std::wstring::npos,
+#else
                     shortcut_messages.back().find(L"高级键盘设置") != std::wstring::npos,
+#endif
                     "Failed settings launch did not explain the manual path");
             }
             settings_launch_result = 33;
@@ -620,7 +666,11 @@ int main(int argc, char** argv)
             check_speech_settings(window, output);
             DestroyWindow(window);
         }
+#ifdef CORAL_WIN7_COMPAT
+        require(original == IsProcessDPIAware(), "Settings changed process DPI awareness");
+#else
         require(AreDpiAwarenessContextsEqual(original, GetThreadDpiAwarenessContext()), "DPI scope leaked into other windows");
+#endif
         CoUninitialize();
         return 0;
     } catch (const std::exception& error) {

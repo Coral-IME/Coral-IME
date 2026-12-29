@@ -4,6 +4,9 @@
 #include "settingswindow.h"
 #include "sheetbackdrop.h"
 #include "soft_canvas.h"
+#ifdef CORAL_WIN7_COMPAT
+#include "../../../common/win7_dpi.h"
+#endif
 #include "core_operations.h"
 
 #include <windowsx.h>
@@ -791,7 +794,11 @@ void LexiconImportDialog::showInstance(HWND parent) {
     if (!registered) return;
     auto d = std::make_unique<Dialog>();
     d->previousFocus = GetFocus();
+#ifdef CORAL_WIN7_COMPAT
+    d->scale = static_cast<float>(coral::win32::win7::system_dpi()) / 96.0f;
+#else
     d->scale = static_cast<float>(GetDpiForWindow(parent)) / 96.0f;
+#endif
     d->charset = sConfig->runtime_traditional() ? coral::LanguageVariant::Traditional : coral::LanguageVariant::Simplified;
     RECT client{}; GetClientRect(parent, &client);
     d->backdrop = sheet::CaptureBackdrop(parent);

@@ -1,6 +1,9 @@
 #include "coral/product/product_identity.h"
 #include "pch.h"
 #include "renderercoordinator.h"
+#ifdef CORAL_WIN7_COMPAT
+#include "../../common/win7_dpi.h"
+#endif
 #include "candidatecontroller.h"
 
 #include "candidate_theme.h"
@@ -237,6 +240,15 @@ void RendererCoordinator::publishCandidate(
 		else if (presentInProcess(context, render)) return;
 	}
 	if (!ensureAvailable()) return;
+#ifdef CORAL_WIN7_COMPAT
+    if (visible) {
+        const RECT physical = coral::win32::win7::physical_anchor(::GetFocus(), anchor);
+        render.anchorLeft = physical.left;
+        render.anchorTop = physical.top;
+        render.anchorRight = physical.right;
+        render.anchorBottom = physical.bottom;
+    }
+#endif
 	m_port->PublishCandidate(std::move(render));
 }
 

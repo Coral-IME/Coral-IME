@@ -1,6 +1,8 @@
 #include "coral/language_model/character_rerank.h"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <numeric>
 #include <utility>
 
 namespace coral::language_model {
@@ -24,6 +26,48 @@ CharacterRerankScope::~CharacterRerankScope() { current_scope = previous_; }
 bool CharacterRerankScope::replayed_all() const {
     return completed_ && !mismatch_ && std::all_of(matched_.begin(), matched_.end(), [](bool value) { return value; });
 }
+
+std::vector<std::size_t> CharacterRerankScope::segment_order(std::shared_ptr<const CharacterModel> model,
+    std::string_view context, const std::vector<std::string_view>& texts,
+    const std::vector<double>& base, double weight) {
+    if (!model || context.empty() || texts.size() < 2 || texts.size() > CharacterModel::kMaxSegmentCandidates ||
+        base.size() != texts.size() || !std::isfinite(weight) || weight <= 0 || weight > 8 ||
+        !std::all_of(base.begin(), base.end(), [](double value) { return std::isfinite(value); })) return {};
+    std::vector<double> scores;
+    if (!score(model, context, texts, scores, {}, true) || scores.size() != base.size() ||
+        !std::isfinite(scores.front())) return {};
+
+    // 仅对同音短片段调整权重，普通组句和单字前文仍用原规则。
+    const auto history = model->context_length(context);
+    if (!history) return {};
+    const auto length = std::count_if(texts.front().begin(), texts.front().end(),
+        [](unsigned char c) { return (c & 0xc0) != 0x80; });
+    double slope = 3.0, margin = 1.0;
+    if (length == 1 && history >= 5) {
+        slope = 4.0;
+        margin = 0.75;
+    } else if (length == 2 && history >= 2) {
+        slope = 3.5;
+        margin = 0.5;
+    } else if (length >= 3 && length <= 5 && history >= 2) {
+        slope = 4.0;
+    }
+    auto values = base;
+    bool changed = false;
+    for (size_t i = 1; i < scores.size(); ++i) {
+        if (!std::isfinite(scores[i])) continue;
+        const double advantage = std::clamp(scores[i] - scores.front() - margin, 0.0, 15.0);
+        values[i] += weight * slope * advantage;
+        changed |= advantage > 0;
+    }
+    if (!changed) return {};
+    std::vector<std::size_t> order(texts.size());
+    std::iota(order.begin(), order.end(), size_t{0});
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return values[a] > values[b]; });
+    if (std::is_sorted(order.begin(), order.end())) return {};
+    return order;
+}
+
 bool CharacterRerankScope::score(std::shared_ptr<const CharacterModel> model, std::string_view context,
     const std::vector<std::string_view>& texts, std::vector<double>& scores,
     std::shared_ptr<SentenceSearch> sentence, bool segment) {
@@ -34,7 +78,8 @@ bool CharacterRerankScope::score(std::shared_ptr<const CharacterModel> model, st
     }
     if (!scope) {
         if (model && sentence && sentence->model->rerank(*sentence, *model, {})) return false;
-        return model && model->score_candidates(context, texts, scores);
+        return model && (segment ? model->score_segment(context, texts, scores) :
+            model->score_candidates(context, texts, scores));
     }
     if (scope->capture_) {
         auto& batch = *scope->capture_;
@@ -66,9 +111,12 @@ bool CharacterRerankScope::score(std::shared_ptr<const CharacterModel> model, st
 }
 
 AsyncCharacterReranker::~AsyncCharacterReranker() { stop(); }
-std::shared_ptr<CharacterRerankTask> AsyncCharacterReranker::submit(CharacterRerankBatch batch) {
+std::shared_ptr<CharacterRerankTask> AsyncCharacterReranker::submit(CharacterRerankBatch batch,
+    std::chrono::steady_clock::time_point deadline) {
     auto task = std::make_shared<CharacterRerankTask>();
     task->segment = batch.size() == 1 && batch.front().segment;
+    task->deadline = task->segment ? std::min(deadline,
+        std::chrono::steady_clock::now() + CharacterRerankTask::kSegmentBudget) : deadline;
     task->batch = std::move(batch);
     // 同一批次可能再次提交；各任务只能写入自己的结果。
     for (auto& item : task->batch) {
@@ -107,7 +155,8 @@ void AsyncCharacterReranker::run() {
             if (stopping_) return;
             task = std::move(pending_); active_ = task;
         }
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
+        const auto deadline = std::min(task->deadline,
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(150));
         const auto cancelled = [&] { return task->cancelled.load(std::memory_order_relaxed) ||
             std::chrono::steady_clock::now() >= deadline; };
         bool succeeded = !cancelled();
@@ -117,7 +166,9 @@ void AsyncCharacterReranker::run() {
                 if (input.sentence && input.sentence->model && input.model && input.sentence->model->rerank(
                         *input.sentence, *input.model, cancelled)) continue;
                 std::vector<std::string_view> texts(input.texts.begin(), input.texts.end());
-                if (cancelled() || !input.model || !input.model->score_candidates(input.context, texts, input.scores, cancelled)) {
+                if (cancelled() || !input.model || !(input.segment ?
+                        input.model->score_segment(input.context, texts, input.scores, cancelled) :
+                        input.model->score_candidates(input.context, texts, input.scores, cancelled))) {
                     succeeded = false; break;
                 }
             }

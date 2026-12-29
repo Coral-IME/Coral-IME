@@ -98,7 +98,11 @@ int main(int argc, char** argv)
     try {
         require(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)), "Cannot initialize image codecs");
         if (visual) std::filesystem::create_directories(argv[2]);
+#ifdef CORAL_WIN7_COMPAT
+        require(IsProcessDPIAware() != FALSE, "Missing system DPI awareness manifest");
+#else
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+#endif
         const auto foreground_before = GetForegroundWindow();
         WNDCLASSW cls{};
         cls.hInstance = GetModuleHandleW(nullptr);

@@ -5,6 +5,9 @@
 #include <userenv.h>
 #include <wtsapi32.h>
 #include <vector>
+#ifdef CORAL_WIN7_COMPAT
+#include <memory>
+#endif
 
 namespace coral::service {
 namespace {
@@ -36,6 +39,20 @@ bool WindowsLaunchActions::installation_blocked() {
 }
 
 std::filesystem::path WindowsLaunchActions::registered_settings_path() {
+#ifdef CORAL_WIN7_COMPAT
+    // Win7 通过打开子键选择 32 位视图，不向 RegGetValueW 传入新版视图标志。
+    HKEY key = nullptr;
+    if (::RegOpenKeyExW(HKEY_LOCAL_MACHINE, product::kLauncherRegistryWide, 0,
+            KEY_QUERY_VALUE | KEY_WOW64_32KEY, &key) != ERROR_SUCCESS) return {};
+    const std::unique_ptr<HKEY__, decltype(&::RegCloseKey)> owned_key(key, ::RegCloseKey);
+    DWORD bytes = 0;
+    if (::RegGetValueW(key, nullptr, product::kInstallPathValueWide, RRF_RT_REG_SZ,
+            nullptr, nullptr, &bytes) != ERROR_SUCCESS || bytes < sizeof(wchar_t) ||
+            bytes > 32768 * sizeof(wchar_t) || bytes % sizeof(wchar_t)) return {};
+    std::vector<wchar_t> value(bytes / sizeof(wchar_t));
+    const auto status = ::RegGetValueW(key, nullptr, product::kInstallPathValueWide,
+        RRF_RT_REG_SZ, nullptr, value.data(), &bytes);
+#else
     constexpr DWORD kFlags = RRF_RT_REG_SZ | RRF_SUBKEY_WOW6432KEY;
     DWORD bytes = 0;
     if (::RegGetValueW(HKEY_LOCAL_MACHINE, product::kLauncherRegistryWide, product::kInstallPathValueWide,
@@ -43,6 +60,7 @@ std::filesystem::path WindowsLaunchActions::registered_settings_path() {
     std::vector<wchar_t> value(bytes / sizeof(wchar_t));
     const auto status = ::RegGetValueW(HKEY_LOCAL_MACHINE, product::kLauncherRegistryWide, product::kInstallPathValueWide,
         kFlags, nullptr, value.data(), &bytes);
+#endif
     if (status != ERROR_SUCCESS || bytes < sizeof(wchar_t) || bytes % sizeof(wchar_t) || bytes > value.size() * sizeof(wchar_t)) return {};
     const auto count = bytes / sizeof(wchar_t);
     if (value[count - 1] != L'\0') return {};
