@@ -102,18 +102,18 @@ def main():
         inputs = output / 'short-sentences.csv'
         with inputs.open('w', encoding='utf-8', newline='') as stream:
             csv.writer(stream).writerows(cases.items())
-        preset = runtime / 'config/coralpinyinConfig.ini'
-        settings = preset.read_text(encoding='utf-8-sig')
+        isolated = output / 'short-sentences-runtime'
+        shutil.copytree(runtime / 'data', isolated / 'data')
+        (isolated / 'config').mkdir()
+        preset = isolated / 'config/coralpinyinConfig.ini'
+        settings = (runtime / 'config/coralpinyinConfig.ini').read_text(encoding='utf-8-sig')
         if 'smartCandidates = true' not in settings:
             raise ValueError('Expected smart candidates enabled in the official configuration')
-        quiet = output / 'short-sentences-statistical'
-        (quiet / 'config').mkdir(parents=True)
-        (quiet / 'config/coralpinyinConfig.ini').write_text(
-            settings.replace('smartCandidates = true', 'smartCandidates = false'), encoding='utf-8')
-        shutil.copytree(runtime / 'data', quiet / 'data')
-        for mode, directory in (('default', runtime), ('statistical', quiet)):
+        for mode, config in (('default', settings), ('statistical', settings.replace(
+                'smartCandidates = true', 'smartCandidates = false'))):
+            preset.write_text(config, encoding='utf-8')
             detail = output / ('short-sentences-' + mode + '.csv')
-            command = [str(binaries / 'coral_parse_bench.exe'), str(directory), str(inputs), '--out', str(detail)]
+            command = [str(binaries / 'coral_parse_bench.exe'), str(isolated), str(inputs), '--out', str(detail)]
             with (output / ('short-sentences-' + mode + '.log')).open('wb') as stream:
                 run = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT, timeout=120)
             actual = {}
